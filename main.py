@@ -28,6 +28,7 @@ GUILD_COMMAND_SYNC_IDS = [
     1131140834260177047,
     1503441963675029544,
 ]
+slash_commands_synced = False
 
 BOT_NAME = "Villain"
 
@@ -162,18 +163,19 @@ async def send_bot_log(content: str = None, embed: discord.Embed = None, mention
 
 
 COMMAND_HELP = {
-    'duel': 'Challenge someone to a 1v1 duel. Example: `/duel opponent:@user`.',
-    'rps': 'Start a Rock-Paper-Scissors match (RPS). Example: `/rps opponent:@user`.',
-    'rr': 'Russian Roulette commands (RR): create, join, leave, start, status. Use `/info command:rr` for details.',
-    'mafia': 'Mafia lobby commands and threaded gameplay. Use `/info command:mafia` for details.',
+    'duel': 'Challenge someone to a 1v1 duel. Choose an opponent with `/duel`.',
+    'rps': 'Start a Rock-Paper-Scissors match. Choose an opponent with `/rps`.',
+    'rr': 'Manage Russian Roulette lobbies with `/rr` and its action and optional lobby_id options.',
+    'mafia': 'Manage Mafia lobbies with `/mafia` and its action and optional lobby_id options.',
     'cancel': 'Cancel your active duel and auto-resolve it with built-in rules.',
-    'force_cancel': 'Owner/admin only command to terminate a user game immediately.',
-    'stats_check': 'Show a player\'s stats and streaks. Use `/stats_check member:@user`.',
-    'leaderboard': 'View top performers by category. Options: overall, duel, rps, rr, level.',
+    'force_cancel': 'Admin-only command to terminate a user game immediately.',
+    'stats_check': 'Show your stats or inspect another member with `/stats_check`.',
+    'game_state': 'Show your active game state or inspect another member with `/game_state`.',
+    'leaderboard': 'View top performers. Slash options: overall, duel, rps, rr, or level.',
     'streaks': 'Show the highest streaks across all players.',
     'lobby': 'Show open RR and Mafia lobbies in this server.',
     'info': 'Show detailed help for one or more commands. Example: `/info command:duel`.',
-    'help': 'Show the Villain help menu. Use `/help` or `/help topic` for category help.',
+    'help': 'Show the Villain help menu, optionally filtered by topic.',
 }
 
 
@@ -199,20 +201,29 @@ def format_info_text(command_input: str):
 
 @bot.event
 async def on_ready():
+    global slash_commands_synced
     print(f"Logged in as {bot.user} ({bot.user.id})")
+    if slash_commands_synced:
+        return
+
+    sync_succeeded = True
     for guild_id in GUILD_COMMAND_SYNC_IDS:
         guild = discord.Object(id=guild_id)
         try:
+            bot.tree.copy_global_to(guild=guild)
             await bot.tree.sync(guild=guild)
             print(f"Synced slash commands for guild {guild_id}")
         except Exception as e:
             print(f"Failed to sync commands for guild {guild_id}: {e}")
+            sync_succeeded = False
 
     try:
         await bot.tree.sync()
         print("Synced global slash commands")
     except Exception as e:
         print(f"Failed global command sync: {e}")
+        sync_succeeded = False
+    slash_commands_synced = sync_succeeded
 
 
 stats = load_stats()
@@ -1594,6 +1605,8 @@ async def rr(ctx, action: str = None, lobby_id: str = None):
         target_channel = ctx.channel.parent
 
     async def reply(msg):
+        if isinstance(ctx, InteractionContext):
+            return await ctx.send(msg)
         return await target_channel.send(msg)
 
     action = (action or "status").lower()
@@ -1625,11 +1638,11 @@ async def rr(ctx, action: str = None, lobby_id: str = None):
         server_lobbies[lid] = {'host': ctx.author.id, 'host_name': ctx.author.name, 'players': [ctx.author], 'message': None}
         assign_users_to_game([ctx.author.id], GAME_RR)
         save_lobbies_state()
-        return await reply(f"🔫 RR lobby '{lid}' created by {ctx.author.mention}. Join with `/rr join {lid}`. Start with `/rr start {lid}`.")
+        return await reply(f"🔫 RR lobby '{lid}' created by {ctx.author.mention}. Join with `,rr join {lid}` or `/rr action:join lobby_id:{lid}`. The host can start with `,rr start {lid}` or `/rr action:start lobby_id:{lid}`.")
 
     if action == 'join':
         if not requested_lobby_id:
-            return await reply("Specify lobby ID: `/rr join <id>`.")
+            return await reply("Specify a lobby ID with `,rr join <id>` or choose `join` in `/rr`.")
         if member_lobby_id:
             return await reply(f"You are already in lobby '{member_lobby_id}', cannot join another.")
         if not user_can_join_game(ctx.author.id):
@@ -1651,7 +1664,7 @@ async def rr(ctx, action: str = None, lobby_id: str = None):
     if action == 'leave':
         chosen_id = requested_lobby_id or member_lobby_id
         if not chosen_id:
-            return await reply("No RR lobby specified and you're not in any lobby. Use `/rr leave <id>`. ")
+            return await reply("No RR lobby specified and you're not in any lobby. Use `,rr leave <id>` or choose `leave` in `/rr`.")
 
         lobby = server_lobbies.get(chosen_id)
         if lobby and ctx.author in lobby['players']:
@@ -1697,7 +1710,7 @@ async def rr(ctx, action: str = None, lobby_id: str = None):
     if action == 'start':
         chosen_id = requested_lobby_id or member_lobby_id
         if not chosen_id:
-            return await reply("Specify lobby ID (or be in the lobby): `/rr start <id>`." )
+            return await reply("Specify a lobby ID or join a lobby first. Use `,rr start <id>` or choose `start` in `/rr`.")
         lobby = server_lobbies.get(chosen_id)
         if not lobby:
             return await reply(f"No RR lobby '{chosen_id}' exists.")
@@ -1748,6 +1761,8 @@ async def rr(ctx, action: str = None, lobby_id: str = None):
 
         active_games[game_msg.id] = {'view': rr_view}
 
+        if isinstance(ctx, InteractionContext):
+            await ctx.send(f"✅ RR '{chosen_id}' started in {thread_channel.mention}.")
         return game_msg
 
 
@@ -1760,7 +1775,7 @@ async def rr(ctx, action: str = None, lobby_id: str = None):
             host_member = guild.get_member(lobby['host'])
             host_mention = host_member.mention if host_member else lobby.get('host_name', 'unknown')
             players_list = ', '.join([p.name for p in lobby['players']])
-            return await reply(f"🔫 RR lobby '{status_id}' host: {host_mention}\nPlayers ({len(lobby['players'])}/6): {players_list}\nUse `/rr join {status_id}`, `/rr leave {status_id}`, `/rr start {status_id}`.")
+            return await reply(f"🔫 RR lobby '{status_id}' host: {host_mention}\nPlayers ({len(lobby['players'])}/6): {players_list}\nUse `,rr join {status_id}`, `,rr leave {status_id}`, or `,rr start {status_id}`; slash users can choose the matching action in `/rr`.")
 
         if server_lobbies:
             lines = []
@@ -1768,9 +1783,9 @@ async def rr(ctx, action: str = None, lobby_id: str = None):
                 host_name = guild.get_member(l['host']).name if guild.get_member(l['host']) else 'unknown'
                 lines.append(f"{lid}: host={host_name}, players={len(l['players'])}/6")
             return await reply("🔫 Active RR lobbies:\n" + "\n".join(lines))
-        return await reply("No RR lobby active. Create one with `/rr create [lobby_id]`.")
+        return await reply("No RR lobby active. Create one with `,rr create [lobby_id]` or choose `create` in `/rr`.")
 
-    return await reply("RR command usage: `/rr create [id]|join <id>|leave <id>|start <id>|status [id]`.")
+    return await reply("RR actions: create, join, leave, start, or status. Use `,rr <action> [lobby_id]` or choose an action in `/rr`.")
 
 
 def _name_for_deletion(author):
@@ -1928,11 +1943,12 @@ async def force_cancel(ctx, member: discord.Member):
 async def finalize_cancel(view: DuelView, winner: discord.Member, loser: discord.Member, reason: str):
     active_fighters.pop(view.p1.id, None)
     active_fighters.pop(view.p2.id, None)
-    active_games.pop(view.message.id, None) if view.message else None
+    if view.message:
+        active_games.pop(view.message.id, None)
     view.stop()
     remove_users_from_game([view.p1.id, view.p2.id])
 
-    update_stats(winner, loser, GAME_DUEL)
+    await update_stats(winner, loser, GAME_DUEL)
 
     final_embed = discord.Embed(title="⏹️ Duel Canceled", color=discord.Color.blue())
     final_embed.add_field(name="Winner", value=winner.name, inline=True)
@@ -2012,11 +2028,11 @@ async def mafia(ctx, action: str = None, lobby_id: str = None, *, rest: str = No
         server_lobbies[lid] = {'host': ctx.author.id, 'host_name': ctx.author.name, 'players': [ctx.author]}
         assign_users_to_game([ctx.author.id], GAME_MAFIA)
         save_lobbies_state()
-        return await ctx.send(f"🟡 Mafia lobby '{lid}' created. Join with `/mafia join {lid}`. Start with `/mafia start {lid}`.")
+        return await ctx.send(f"🟡 Mafia lobby '{lid}' created. Join with `,mafia join {lid}` or `/mafia action:join lobby_id:{lid}`. The host can start with `,mafia start {lid}` or `/mafia action:start lobby_id:{lid}`.")
 
     if action == 'join':
         if not lobby_id:
-            return await ctx.send("Specify lobby ID: `/mafia join <id>`.")
+            return await ctx.send("Specify a lobby ID with `,mafia join <id>` or choose `join` in `/mafia`.")
         if member_lobby:
             return await ctx.send(f"You are already in Mafia lobby '{member_lobby}'.")
         if not user_can_join_game(ctx.author.id):
@@ -2084,7 +2100,7 @@ async def mafia(ctx, action: str = None, lobby_id: str = None, *, rest: str = No
         desc = []
         for lid, lobby in server_lobbies.items():
             desc.append(f"- `{lid}` host {lobby['host_name']} ({len(lobby['players'])} players)")
-        return await ctx.send(embed=discord.Embed(title='Mafia Lobbies', description='\\n'.join(desc), color=discord.Color.dark_blue()))
+        return await ctx.send(embed=discord.Embed(title='Mafia Lobbies', description='\n'.join(desc), color=discord.Color.dark_blue()))
 
     if action == 'start':
         lid = lobby_id or member_lobby
@@ -2129,7 +2145,7 @@ async def mafia(ctx, action: str = None, lobby_id: str = None, *, rest: str = No
     if action == 'vote':
         return await ctx.send('Voting is now handled by buttons in the game thread. Use the vote buttons during voting phase.')
 
-    return await ctx.send("Unknown Mafia action. Use /mafia status/create/join/start/leave")
+    return await ctx.send("Unknown Mafia action. Use `,mafia <action> [lobby_id]` or choose an action in `/mafia`.")
 
 
 
@@ -2289,27 +2305,28 @@ def build_help_embed():
         "Want full command details? Use `/info command:<name>`."
     )
     emb.add_field(name="Core Battles", value=(
-        "`/duel @user` — challenge someone to a 1v1 duel.\n"
-        "`/rps @user` — start Rock-Paper-Scissors (RPS).\n"
+        "`/duel opponent:@user` — challenge someone to a 1v1 duel.\n"
+        "`/rps opponent:@user` — start Rock-Paper-Scissors (RPS).\n"
         "`/cancel` — auto-resolve your current duel."
     ), inline=False)
     emb.add_field(name="Server Games", value=(
-        "`/rr create` — create a Russian Roulette lobby (RR).\n"
-        "`/rr join <id>` — join a lobby.\n"
-        "`/rr start <id>` — start the RR game.\n"
-        "`/rr status [id]` — view lobby status.\n"
-        "`/mafia create` — create a Mafia lobby.\n"
-        "`/mafia join <id>` — join Mafia.\n"
-        "`/mafia start <id>` — start Mafia in a thread."
+        "`/rr action:create [lobby_id]` — create a Russian Roulette lobby.\n"
+        "`/rr action:join lobby_id:<id>` — join a lobby; actions also include leave, start, and status.\n"
+        "`/mafia action:create [lobby_id]` — create a Mafia lobby.\n"
+        "`/mafia action:join lobby_id:<id>` — join a lobby; actions also include leave, start, and status.\n"
+        "`/lobby` — list open RR and Mafia lobbies."
     ), inline=False)
     emb.add_field(name="Stats & Rankings", value=(
-        "`/stats_check [@user]` — show player stats and streaks.\n"
+        "`/stats_check [member]` — show player stats.\n"
+        "`/game_state [member]` — inspect an active game.\n"
         "`/leaderboard [overall|duel|rps|rr|level]` — top performers.\n"
         "`/streaks` — highest streak leaderboard."
     ), inline=False)
-    emb.add_field(name="Admin Support", value=(
-        "Admin commands are only available via `,e` in DMs, not slash commands.\n"
-        "Example: `,e help`, `,e force_cancel @user`, `,e broadcast <message>`."
+    emb.add_field(name="Help & Admin", value=(
+        "`/help [topic]` — show help; topics include `rr` and `mafia`.\n"
+        "`/info command:<name>` — show details for a command.\n"
+        "`/force_cancel member:@user` — admin-only game cancellation.\n"
+        "Owner/admin controls are available with `,e` in DMs only."
     ), inline=False)
     emb.add_field(name="Reminder", value="Only one active game per player at a time. Choose the right game style and keep matches fair.", inline=False)
     emb.add_field(name="Support Server", value=SUPPORT_SERVER_INVITE, inline=False)
@@ -2321,32 +2338,28 @@ def build_help_embed():
 async def _help(ctx, topic: str = None):
     if topic:
         sub = topic.lower()
-        if sub == 'uno':
-            emb = discord.Embed(title='UNO Help', color=discord.Color.green())
+        if sub == 'rr':
+            emb = discord.Embed(title='Russian Roulette Help', color=discord.Color.green())
             emb.description = (
-                "`/uno create [id]` - create UNO lobby\n"
-                "`/uno join <id>` - join UNO lobby\n"
-                "`/uno start [id]` - start UNO game\n"
-                "`/uno leave` / `/uno quit` - leave lobby/game\n"
-                "`/uno status` - show lobby status\n"
-                "`/uno play <index>` - play card from your hand\n"
-                "`/uno draw` - draw a card\n"
-                "`/uno uno` - shout UNO when one card left\n"
-                "`/uno call @player` - call someone who forgot UNO\n"
-                "`/uno color <red|green|blue|yellow>` - set wild color when asked\n"
+                "`/rr action:create [lobby_id]` — create a lobby.\n"
+                "`/rr action:join lobby_id:<id>` — join a lobby.\n"
+                "`/rr action:leave [lobby_id]` — leave a lobby or active game.\n"
+                "`/rr action:start [lobby_id]` — start the host's lobby.\n"
+                "`/rr action:status [lobby_id]` — show lobby status."
             )
             return await ctx.send(embed=emb)
         if sub == 'mafia':
             emb = discord.Embed(title='Mafia Help', color=discord.Color.green())
             emb.description = (
-                "`/mafia create [id]` - create Mafia lobby\n"
-                "`/mafia join <id>` - join Mafia lobby\n"
-                "`/mafia start [id]` - start Mafia game\n"
-                "`/mafia leave` / `/mafia quit` - leave lobby/game\n"
-                "`/mafia status` - show lobby status\n"
-                "`/mafia` uses button votes in thread during voting phase\n"
+                "`/mafia action:create [lobby_id]` — create a Mafia lobby.\n"
+                "`/mafia action:join lobby_id:<id>` — join a lobby.\n"
+                "`/mafia action:start [lobby_id]` — start the host's lobby.\n"
+                "`/mafia action:leave [lobby_id]` — leave a lobby or active game.\n"
+                "`/mafia action:status` — show open Mafia lobbies.\n"
+                "Voting is handled with buttons in the game thread."
             )
             return await ctx.send(embed=emb)
+        return await ctx.send(f"Unknown help topic `{topic}`. Try `/help`, `/help rr`, or `/help mafia`.")
     await ctx.send(embed=build_help_embed())
 
 
@@ -2553,6 +2566,13 @@ async def on_message(message):
 
 @bot.event
 async def on_guild_join(guild):
+    try:
+        bot.tree.copy_global_to(guild=guild)
+        await bot.tree.sync(guild=guild)
+        print(f"Synced slash commands for new guild {guild.id}")
+    except Exception as e:
+        print(f"Failed to sync commands for new guild {guild.id}: {e}")
+
     owner = bot.get_user(OWNER_ID) or await bot.fetch_user(OWNER_ID)
     if owner:
         try:
