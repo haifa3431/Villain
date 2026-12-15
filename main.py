@@ -2254,7 +2254,7 @@ async def stats_check(ctx, member: discord.Member = None):
     })
 
     level_marker = "++" if is_admin(target.id) else ""
-    emb = discord.Embed(title=f"📊 {target.name} — Villain Stats", color=discord.Color.blue())
+    emb = discord.Embed(title=f"📊 {target.name} // Villain Stats", color=discord.Color.blue())
     emb.add_field(name="Progress", value=(
         f"**Level:** {d.get('level',1)}{level_marker}\n"
         f"**XP:** {d.get('xp',0)}/{d.get('level',1)*100}\n"
@@ -2304,7 +2304,7 @@ async def streaks(ctx):
 
 
 def build_help_embed():
-    emb = discord.Embed(title=f"{BOT_NAME} — Fight Club Help", color=discord.Color.green())
+    emb = discord.Embed(title=f"{BOT_NAME} // Fight Club Help", color=discord.Color.green())
     emb.description = (
         "Villain is the server game bot for duels, RPS, RR, Mafia, and more.\n"
         "Use `/` commands in supported servers. Admin controls remain `,e` in DM only.\n"
