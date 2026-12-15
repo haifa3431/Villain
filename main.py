@@ -134,7 +134,13 @@ class InteractionContext:
         self.channel = interaction.channel
 
     async def send(self, content=None, embed=None, view=None, **kwargs):
-        return await self.interaction.followup.send(content=content, embed=embed, view=view, **kwargs)
+        if content is not None:
+            kwargs['content'] = content
+        if embed is not None:
+            kwargs['embed'] = embed
+        if view is not None:
+            kwargs['view'] = view
+        return await self.interaction.followup.send(**kwargs)
 
 
 async def send_bot_log(content: str = None, embed: discord.Embed = None, mention_owner: bool = False):
