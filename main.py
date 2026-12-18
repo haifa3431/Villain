@@ -169,7 +169,7 @@ async def send_bot_log(content: str = None, embed: discord.Embed = None, mention
                 return
             except Exception:
                 pass
-    print(f"[Villain Log] {content}")
+    print(f"[Gifsk Log] {content}")
 
 
 HELP_DIRECTORY = Path(__file__).parent / "help"
@@ -1182,7 +1182,7 @@ async def stats_check(ctx, member: discord.Member = None):
     })
 
     level_marker = "++" if is_admin(target.id) else ""
-    emb = discord.Embed(title=f"📊 {target.name} // Villain Stats", color=discord.Color.blue())
+    emb = discord.Embed(title=f"📊 {target.name} // Gifsk Stats", color=discord.Color.blue())
     emb.add_field(name="Progress", value=(
         f"**Level:** {d.get('level',1)}{level_marker}\n"
         f"**XP:** {d.get('xp',0)}/{d.get('level',1)*100}\n"
@@ -1301,7 +1301,7 @@ async def info_slash(interaction: discord.Interaction, command: str):
     await interaction.followup.send(text)
 
 
-@bot.tree.command(name='help', description='Show the Villain command help menu.')
+@bot.tree.command(name='help', description='Show the Gifsk command help menu.')
 @app_commands.describe(topic='Optional help topic like Russian Roulette or Mafia')
 async def help_slash(interaction: discord.Interaction, topic: str = None):
     await interaction.response.defer()
@@ -1408,8 +1408,8 @@ async def on_message(message):
     low = content.lower()
 
     if message.channel.type == discord.ChannelType.private:
-        if 'villain' in low:
-            await message.channel.send("I am a villain not a monster")
+        if 'gifsk' in low:
+            await message.channel.send("I am Gifsk, not a monster.")
             return
 
         if low in ['no more updates', 'no more update', 'stop updates', 'unsubscribe']:
@@ -1442,7 +1442,7 @@ async def on_message(message):
             return
 
         if low in ['you saved me but why?', 'you saved me but why', 'you saved me, but why?', 'you saved me, but why']:
-            await message.channel.send("Because you asked for a villain, and villains always leave you wondering.")
+            await message.channel.send("Because you asked for Gifsk, and Gifsk always leaves you wondering.")
             return
 
         if content in mention_forms:

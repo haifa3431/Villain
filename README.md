@@ -1,6 +1,6 @@
-# Villain
+# Gifsk
 
-Villain is a Discord minigames bot focused on duels, with Rock-Paper-Scissors (RPS), Russian Roulette, and Mafia.
+Gifsk is a Discord minigames bot focused on duels, with Rock-Paper-Scissors (RPS), Russian Roulette, and Mafia.
 
 ## Commands
 
@@ -22,4 +22,4 @@ The bot also supports prefix commands using `,` (for example, `,help` and `,rr c
 - Enable the **Message Content Intent** for the bot in the Discord Developer Portal for prefix commands. Slash commands do not depend on this intent.
 - Slash commands are synced globally at startup. Legacy guild-scoped copies are cleared to prevent duplicate slash commands.
 
-The in-app `/help` and `/info` commands are the current command reference. Edit the Markdown files in `help/` to update those menus and command descriptions.
+The in-app `/help` and `/info` commands are the current Gifsk command reference. Edit the Markdown files in `help/` to update those menus and command descriptions.

@@ -1,6 +1,6 @@
-# Villain // Fight Club Help
+# Gifsk // Fight Club Help
 
-Villain is the server game bot for duels, Rock-Paper-Scissors, Russian Roulette, Mafia, and more.
+Gifsk is the server game bot for duels, Rock-Paper-Scissors, Russian Roulette, Mafia, and more.
 Use `/` commands in supported servers. Admin controls remain `,e` in DM only.
 Want full command details? Use `/info command:<name>`.
 
@@ -34,4 +34,4 @@ Only one active game per player at a time. Choose the right game style and keep 
 ## Support Server
 https://discord.gg/Mzx2Ufe7fg
 
-> footer: Villain — Villain Support
+> footer: Gifsk — Support

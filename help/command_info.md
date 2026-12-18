@@ -12,4 +12,4 @@
 | streaks | Show the highest streaks across all players. |
 | lobby | Show open Russian Roulette and Mafia lobbies in this server. |
 | info | Show detailed help for one or more commands. Example: `/info command:duel`. |
-| help | Show the Villain help menu, optionally filtered by topic. |
+| help | Show the Gifsk help menu, optionally filtered by topic. |
