@@ -1,12 +1,27 @@
+import asyncio
+import json
+import os
+import random
+import traceback
+from pathlib import Path
+
 import discord
 from discord import app_commands
 from discord.ext import commands
-import random
-import json
-import os
-import asyncio
-import traceback
 from dotenv import load_dotenv
+
+from game_modes import duel as duel_mode
+from game_modes import mafia as mafia_mode
+from game_modes import rock_paper_scissors as rps_mode
+from game_modes import russian_roulette as russian_roulette_mode
+
+DuelView = duel_mode.DuelView
+ChallengeView = duel_mode.ChallengeView
+format_duel_snapshot = duel_mode.format_duel_snapshot
+determine_auto_winner = duel_mode.determine_auto_winner
+RPSView = rps_mode.RPSView
+RussianRouletteView = russian_roulette_mode.RussianRouletteView
+MafiaGame = mafia_mode.MafiaGame
 
 # --- Setup ---
 intents = discord.Intents.default()
@@ -16,21 +31,10 @@ load_dotenv()
 
 OWNER_ID = 1107313552068456500
 SUPPORT_SERVER_ID = 1322317539266658344
-SUPPORT_SERVER_INVITE = "https://discord.gg/Mzx2Ufe7fg"
-
 # Set this to your main logging channel ID once it is created.
 MAIN_LOG_CHANNEL_ID = None  # e.g. 123456789012345678
 
-# These guild IDs get slash commands synced immediately instead of waiting for global propagation.
-GUILD_COMMAND_SYNC_IDS = [
-    1322317539266658344,
-    1299351564988711004,
-    1131140834260177047,
-    1503441963675029544,
-]
 slash_commands_synced = False
-
-BOT_NAME = "Villain"
 
 STATS_FILE = "stats.json"
 ADMINS_FILE = "admins.json"
@@ -98,7 +102,7 @@ def load_lobbies_state():
             # do not restore to avoid stale game references; just clear and log
             if 'rr_lobbies' in payload or 'mafia_lobbies' in payload:
                 # active games terminated on restart
-                print('Restoring lobby state on startup: clearing stale RR/Mafia lobbies')
+                print('Restoring lobby state on startup: clearing stale Russian Roulette/Mafia lobbies')
         except Exception:
             pass
 
@@ -168,21 +172,44 @@ async def send_bot_log(content: str = None, embed: discord.Embed = None, mention
     print(f"[Villain Log] {content}")
 
 
-COMMAND_HELP = {
-    'duel': 'Challenge someone to a 1v1 duel. Choose an opponent with `/duel`.',
-    'rps': 'Start a Rock-Paper-Scissors match. Choose an opponent with `/rps`.',
-    'rr': 'Manage Russian Roulette lobbies with `/rr` and its action and optional lobby_id options.',
-    'mafia': 'Manage Mafia lobbies with `/mafia` and its action and optional lobby_id options.',
-    'cancel': 'Cancel your active duel and auto-resolve it with built-in rules.',
-    'force_cancel': 'Admin-only command to terminate a user game immediately.',
-    'stats_check': 'Show your stats or inspect another member with `/stats_check`.',
-    'game_state': 'Show your active game state or inspect another member with `/game_state`.',
-    'leaderboard': 'View top performers. Slash options: overall, duel, rps, rr, or level.',
-    'streaks': 'Show the highest streaks across all players.',
-    'lobby': 'Show open RR and Mafia lobbies in this server.',
-    'info': 'Show detailed help for one or more commands. Example: `/info command:duel`.',
-    'help': 'Show the Villain help menu, optionally filtered by topic.',
-}
+HELP_DIRECTORY = Path(__file__).parent / "help"
+
+
+def load_help_document(name: str):
+    return (HELP_DIRECTORY / name).read_text(encoding="utf-8")
+
+
+def markdown_embed(document: str, color):
+    title = None
+    footer = None
+    description = []
+    fields = []
+    current_field = None
+
+    for line in document.splitlines():
+        if line.startswith("> footer:"):
+            footer = line[len("> footer:"):].strip()
+        elif line.startswith("# "):
+            title = line[2:].strip()
+        elif line.startswith("## "):
+            if current_field:
+                fields.append(current_field)
+            current_field = [line[3:].strip(), []]
+        elif line.strip():
+            if current_field:
+                current_field[1].append(line.strip())
+            else:
+                description.append(line.strip())
+
+    if current_field:
+        fields.append(current_field)
+
+    embed = discord.Embed(title=title, description="\n".join(description), color=color)
+    for field_title, lines in fields:
+        embed.add_field(name=field_title, value="\n".join(lines), inline=False)
+    if footer:
+        embed.set_footer(text=footer)
+    return embed
 
 
 def format_info_text(command_input: str):
@@ -197,9 +224,18 @@ def format_info_text(command_input: str):
         return None
 
     lines = []
+    command_help = {}
+    for line in load_help_document("command_info.md").splitlines():
+        if line.startswith("| ") and not line.startswith("| Command") and not line.startswith("| ---"):
+            columns = line.strip().strip("|").split("|", 1)
+            if len(columns) == 2:
+                key, description = columns
+                command_help[key.strip()] = description.strip()
+
     for key in keys:
-        if key in COMMAND_HELP:
-            lines.append(f"**{key}**: {COMMAND_HELP[key]}")
+        if key in command_help:
+            label = "rr (Russian Roulette)" if key == "rr" else key
+            lines.append(f"**{label}**: {command_help[key]}")
         else:
             lines.append(f"**{key}**: No detailed help available.")
     return "\n".join(lines)
@@ -213,14 +249,13 @@ async def on_ready():
         return
 
     sync_succeeded = True
-    for guild_id in GUILD_COMMAND_SYNC_IDS:
-        guild = discord.Object(id=guild_id)
+    for guild in bot.guilds:
         try:
-            bot.tree.copy_global_to(guild=guild)
+            bot.tree.clear_commands(guild=guild)
             await bot.tree.sync(guild=guild)
-            print(f"Synced slash commands for guild {guild_id}")
+            print(f"Removed duplicate guild slash commands for guild {guild.id}")
         except Exception as e:
-            print(f"Failed to sync commands for guild {guild_id}: {e}")
+            print(f"Failed to remove guild slash command duplicates for guild {guild.id}: {e}")
             sync_succeeded = False
 
     try:
@@ -523,291 +558,12 @@ class UnoGame(BaseGame):
         return emb
 
 
-class MafiaGame(BaseGame):
-    def __init__(self, guild_id, channel, host, lobby_id):
-        super().__init__(guild_id, channel, host)
-        self.lobby_id = lobby_id
-        self.players = []
-        self.participants = set()
-        self.alive = set()
-        self.mafia_id = None
-        self.phase = 'lobby'
-        self.votes = {}
-        self.voted = set()
-        self.status_message = None
-        self.vote_task = None
-        self.current_view = None
-        self.kill_view = None
-
-    def add_player(self, player):
-        if player in self.players:
-            return False
-        self.players.append(player)
-        self.participants.add(player.id)
-        return True
-
-    def remove_player(self, player):
-        if player in self.players:
-            self.players.remove(player)
-            self.alive.discard(player.id)
-            player_game.pop(player.id, None)
-            return True
-        return False
-
-    def get_member_by_id(self, user_id):
-        for p in self.players:
-            if p.id == user_id:
-                return p
-        return None
-
-    def start(self):
-        if self.phase != 'lobby' or len(self.players) < 3:
-            return False
-        self.alive = {p.id for p in self.players}
-        self.mafia_id = random.choice(list(self.alive))
-        self.phase = 'night'
-        self.votes = {}
-        self.voted = set()
-        return True
-
-    def status_embed(self):
-        alive_names = ', '.join([self.get_member_by_id(uid).name for uid in self.alive if self.get_member_by_id(uid)])
-        mafia_hint = 'Hidden (Mafia has secret kill option)' if self.phase in ['night', 'voting'] else 'N/A'
-        emb = discord.Embed(title=f"Mafia Game '{self.lobby_id}'", color=discord.Color.dark_blue())
-        emb.add_field(name='Host', value=self.host.name, inline=True)
-        emb.add_field(name='Phase', value=self.phase.capitalize(), inline=True)
-        emb.add_field(name='Alive', value=alive_names or 'None', inline=False)
-        emb.add_field(name='Mafia', value=mafia_hint, inline=False)
-        if self.phase == 'voting':
-            emb.add_field(name='VotesCast', value=f"{len(self.voted)}/{len(self.alive)} (status only)", inline=False)
-        return emb
-
-    async def send_mafia_menu(self):
-        mafia = self.get_member_by_id(self.mafia_id)
-        if not mafia or mafia.id not in self.alive:
-            return
-        view = MafiaKillView(self)
-        self.kill_view = view
-        try:
-            await mafia.send('🎭 You are mafia. Choose your target to kill:', view=view)
-        except Exception:
-            pass
-
-    async def send_vote_menu(self):
-        # Reset each voting cycle to prevent stale votes from prior rounds
-        self.votes = {}
-        self.voted = set()
-
-        # Auto-resolve if the player count has already dropped to Mafia win condition
-        if len(self.alive) <= 2:
-            await self.channel.send('🔚 Only 2 players remain. Mafia wins.')
-            await self.end_game(mafia_won=True)
-            return
-
-        self.phase = 'voting'
-        vote_view = MafiaVoteView(self)
-        self.current_view = vote_view
-
-        if self.vote_task:
-            self.vote_task.cancel()
-            self.vote_task = None
-        self.vote_task = asyncio.create_task(mafia_vote_timer(self))
-
-        if self.status_message:
-            try:
-                await self.status_message.edit(embed=self.status_embed(), view=vote_view)
-            except Exception:
-                pass
-        else:
-            try:
-                self.status_message = await self.channel.send(embed=self.status_embed(), view=vote_view)
-            except Exception:
-                pass
-        await self.channel.send('🗳️ Voting begins now! All alive players can vote with buttons. 90s.')
-
-    async def kill_target(self, target_id):
-        if self.phase != 'night':
-            return False
-        if target_id not in self.alive or target_id == self.mafia_id:
-            return False
-        self.alive.remove(target_id)
-        victim = self.get_member_by_id(target_id)
-        if victim:
-            await self.channel.send(f'☠️ {victim.mention} was killed overnight.')
-
-        # Check immediate win condition after the kill
-        if len(self.alive) <= 2:
-            await self.channel.send('🔚 Only 2 players remain. Mafia wins.')
-            await self.end_game(mafia_won=True)
-            return True
-
-        self.votes = {}
-        self.voted = set()
-        await self.send_vote_menu()
-        return True
-
-    async def finalize_vote(self):
-        if self.phase != 'voting':
-            return
-
-        # Keep the ballots until evaluation is complete
-        self.phase = 'night'
-        if self.vote_task:
-            self.vote_task.cancel()
-            self.vote_task = None
-
-        if not self.votes:
-            await self.channel.send('😶 No votes cast. Night continues.')
-            self.votes = {}
-            self.voted = set()
-            await self.send_mafia_menu()
-            return
-
-        vote_tally = {}
-        for voter_id, target_id in self.votes.items():
-            if voter_id not in self.alive or target_id not in self.alive:
-                continue
-            vote_tally[target_id] = vote_tally.get(target_id, 0) + 1
-
-        if not vote_tally:
-            await self.channel.send('😶 No valid votes. Night continues.')
-            await self.send_mafia_menu()
-            return
-
-        max_votes = max(vote_tally.values())
-        candidates = [uid for uid, v in vote_tally.items() if v == max_votes]
-        selected = random.choice(candidates)
-        suspect = self.get_member_by_id(selected)
-
-        if selected == self.mafia_id:
-            await self.channel.send(f'🎉 Mafia was caught: {suspect.mention}! Town wins!')
-            await self.end_game(mafia_won=False)
-            return
-
-        self.alive.remove(selected)
-        await self.channel.send(f'❌ Town voted out {suspect.mention}, but it was not mafia. Game continues.')
-
-        if self.mafia_id not in self.alive:
-            await self.channel.send('🟢 Mafia has been eliminated. Town wins!')
-            await self.end_game(mafia_won=False)
-            return
-
-        if len(self.alive) <= 2:
-            await self.channel.send('🔚 Too few town members left. Mafia wins.')
-            await self.end_game(mafia_won=True)
-            return
-
-        await self.channel.send('🌙 Night falls again. Mafia chooses a target.')
-        await self.send_mafia_menu()
-
-    async def end_game(self, mafia_won: bool | None = None):
-        self.phase = 'ended'
-
-        if mafia_won is not None:
-            await update_stats_mafia(self, mafia_won)
-
-        # Clean up every participant to avoid stale “in a game” user lock.
-        for user_id in self.participants:
-            player_game.pop(user_id, None)
-            active_fighters.pop(user_id, None)
-
-        if self.vote_task:
-            self.vote_task.cancel()
-            self.vote_task = None
-
-        self.players.clear()
-        self.participants.clear()
-        self.alive.clear()
-
-        active_mafia_games.pop(self.lobby_id, None)
-        if self.status_message:
-            try:
-                await self.status_message.edit(content='⚠️ Mafia game ended.', embed=None, view=None)
-            except Exception:
-                pass
 
 
-class MafiaKillView(discord.ui.View):
-    def __init__(self, game: MafiaGame):
-        super().__init__(timeout=90)
-        self.game = game
-        for uid in list(game.alive):
-            if uid == game.mafia_id:
-                continue
-            member = game.get_member_by_id(uid)
-            if not member:
-                continue
-            btn = discord.ui.Button(label=member.name, style=discord.ButtonStyle.danger)
-            async def btn_callback(interaction: discord.Interaction, target_id=uid, target_name=member.name):
-                if interaction.user.id != self.game.mafia_id:
-                    return await interaction.response.send_message('Only mafia can choose kills.', ephemeral=True)
-                valid = await self.game.kill_target(target_id)
-                if not valid:
-                    return await interaction.response.send_message('Invalid kill target.', ephemeral=True)
-                self.stop()
-                return await interaction.response.send_message(f'You targeted {target_name}.', ephemeral=True)
-            btn.callback = btn_callback
-            self.add_item(btn)
-
-    async def on_timeout(self):
-        if self.game.phase == 'night':
-            await self.game.channel.send('⏰ Mafia did not act. Voting proceeds with no kill.')
-            self.game.votes = {}
-            await self.game.send_vote_menu()
 
 
-class MafiaVoteView(discord.ui.View):
-    def __init__(self, game: MafiaGame):
-        super().__init__(timeout=90)
-        self.game = game
-        for uid in sorted(game.alive):
-            member = game.get_member_by_id(uid)
-            if not member:
-                continue
-            btn = discord.ui.Button(label=member.name, style=discord.ButtonStyle.primary, custom_id=f"mafia_vote_{uid}")
-
-            async def vote_callback(interaction: discord.Interaction, target_id=uid, target_name=member.name):
-                if self.game.phase != 'voting':
-                    return await interaction.response.send_message('Voting is not active.', ephemeral=True)
-                if interaction.user.id not in self.game.alive:
-                    return await interaction.response.send_message('Only alive players can vote.', ephemeral=True)
-
-                already_voted = interaction.user.id in self.game.voted
-                self.game.votes[interaction.user.id] = target_id
-                self.game.voted.add(interaction.user.id)
-
-                # update live voting status (secret target)
-                if self.game.status_message:
-                    try:
-                        await self.game.status_message.edit(embed=self.game.status_embed(), view=self)
-                    except Exception:
-                        pass
-
-                await interaction.response.send_message(
-                    f'Vote registered{ " (changed)" if already_voted else ""}.', ephemeral=True
-                )
-
-                if len(self.game.voted) >= len(self.game.alive):
-                    if self.game.vote_task:
-                        self.game.vote_task.cancel()
-                        self.game.vote_task = None
-                    await self.game.channel.send('🕒 All alive players have voted; tallying now...')
-                    self.stop()
-                    await self.game.finalize_vote()
-
-            btn.callback = vote_callback
-            self.add_item(btn)
-
-    async def on_timeout(self):
-        if self.game.phase == 'voting':
-            await self.game.channel.send('⏰ Voting time is over.')
-            await self.game.finalize_vote()
 
 
-async def mafia_vote_timer(game: MafiaGame):
-    await asyncio.sleep(90)
-    await game.channel.send('⏰ Voting time is over.')
-    await game.finalize_vote()
 
 
 class WildColorView(discord.ui.View):
@@ -960,12 +716,6 @@ class UnoControlView(discord.ui.View):
         return await interaction.response.send_message("UNO called!", ephemeral=True)
 
 
-def format_duel_snapshot(view: 'DuelView'):
-    return (f"Duel snapshot:\n"
-            f"- {view.p1.name}: {view.hp[view.p1.id]} HP\n"
-            f"- {view.p2.name}: {view.hp[view.p2.id]} HP\n"
-            f"- Turn: {view.turn.name}\n"
-            f"- Last action: {view.last_status}\n")
 
 
 def user_can_join_game(user_id):
@@ -992,55 +742,9 @@ def normalize_lobby_id(lobby_id: str):
     return lid
 
 
-def create_rr_lobby_id(guild_id, preferred=None):
-    lobby_map = rr_lobbies.setdefault(guild_id, {})
-    if preferred:
-        lid = normalize_lobby_id(preferred)
-        if not lid:
-            return None
-        if lid not in lobby_map:
-            return lid
-        suffix = 2
-        while True:
-            cand = f"{lid[:6-(len(str(suffix))+1)]}#{suffix}" if len(lid)+len(str(suffix))+1 > 6 else f"{lid}#{suffix}"
-            if cand not in lobby_map and len(cand) <= 6:
-                return cand
-            suffix += 1
-            if suffix > 99:
-                break
-        return None
-
-    base = 1
-    while base <= 999999:
-        lid = str(base)
-        if lid not in lobby_map:
-            return lid
-        base += 1
-    return None
 
 
 
-def determine_auto_winner(view: 'DuelView', canceller: discord.Member):
-    p1_hp = view.hp[view.p1.id]
-    p2_hp = view.hp[view.p2.id]
-    opponent = view.p2 if canceller.id == view.p1.id else view.p1
-
-    # Delaying player loses if they are on turn and >30s inactivity
-    if view.turn.id == canceller.id and (asyncio.get_event_loop().time() - view.last_action_time) > 30:
-        return opponent, canceller, "Timeout delay penalty"
-
-    # If canceller was very low (losing) then winner goes to opponent.
-    if (canceller.id == view.p1.id and p1_hp <= 25 and p1_hp < p2_hp) or (canceller.id == view.p2.id and p2_hp <= 25 and p2_hp < p1_hp):
-        return opponent, canceller, "Low HP disadvantage"
-
-    # Otherwise, choose the player with more HP as winner (a fair fallback)
-    if p1_hp > p2_hp:
-        return view.p1, view.p2, "Higher HP advantage"
-    if p2_hp > p1_hp:
-        return view.p2, view.p1, "Higher HP advantage"
-
-    # Ties default to canceller losing
-    return opponent, canceller, "Tied HP, canceller loses"
 
 
 async def normalize_stats_player(player):
@@ -1112,81 +816,11 @@ async def update_stats(winner, loser, mode=GAME_DUEL):
     save_stats()
 
 
-async def update_stats_rr(winner, losers):
-    await normalize_stats_player(winner)
-    for loser in losers:
-        await normalize_stats_player(loser)
-
-    w_id = str(winner.id)
-    stats[w_id]["wins"] += 1
-    stats[w_id]["streak"] += 1
-    stats[w_id]["wins_rr"] += 1
-    stats[w_id]["games_rr"] += 1
-    if stats[w_id]["streak"] > stats[w_id]["highest_streak"]:
-        stats[w_id]["highest_streak"] = stats[w_id]["streak"]
-    stats[w_id]["xp"] += 50
-    if stats[w_id]["xp"] >= (stats[w_id]["level"] * 100):
-        stats[w_id]["level"] += 1
-        stats[w_id]["xp"] = 0
-
-    for loser in losers:
-        l_id = str(loser.id)
-        stats[l_id]["games_rr"] += 1
-        stats[l_id]["streak"] = 0
-    save_stats()
 
 
-async def update_stats_mafia(game, mafia_won):
-    for player in game.players:
-        await normalize_stats_player(player)
-        pid = str(player.id)
-        stats[pid]["games_mafia"] += 1
-
-        is_mafia = player.id == game.mafia_id
-        if mafia_won:
-            if is_mafia:
-                stats[pid]["wins_mafia"] += 1
-                stats[pid]["wins"] += 1
-                stats[pid]["streak"] += 1
-            else:
-                stats[pid]["losses_town"] += 1
-                stats[pid]["streak"] = 0
-        else:
-            if is_mafia:
-                stats[pid]["losses_mafia"] += 1
-                stats[pid]["streak"] = 0
-            else:
-                stats[pid]["wins_town"] += 1
-                stats[pid]["wins"] += 1
-                stats[pid]["streak"] += 1
-
-        if stats[pid]["streak"] > stats[pid].get("highest_streak", 0):
-            stats[pid]["highest_streak"] = stats[pid]["streak"]
-
-    save_stats()
 
 # --- Views ---
 
-class ChallengeView(discord.ui.View):
-    def __init__(self, challenger, opponent):
-        super().__init__(timeout=60.0)
-        self.challenger = challenger
-        self.opponent = opponent
-        self.accepted = None
-
-    @discord.ui.button(label="Accept", style=discord.ButtonStyle.green)
-    async def accept(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if interaction.user.id != self.opponent.id:
-            return await interaction.response.send_message("This isn't your challenge!", ephemeral=True)
-        self.accepted = True
-        self.stop()
-
-    @discord.ui.button(label="Decline", style=discord.ButtonStyle.red)
-    async def decline(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if interaction.user.id != self.opponent.id:
-            return await interaction.response.send_message("Only the opponent can decline.", ephemeral=True)
-        self.accepted = False
-        self.stop()
 
 class DMOptView(discord.ui.View):
     def __init__(self, user):
@@ -1225,573 +859,14 @@ class DMOptOutView(discord.ui.View):
         save_stats()
         await interaction.response.send_message("✅ You have opted out of DMs about news and updates.", ephemeral=True)
 
-class DuelView(discord.ui.View):
-    def __init__(self, p1, p2, message=None):
-        super().__init__(timeout=300)
-        self.p1, self.p2 = p1, p2
-        self.message = message
-        self.hp = {p1.id: 100, p2.id: 100}
-        self.turn = p1
-        self.uppercut_spent = {p1.id: False, p2.id: False}
-        self.awaiting_finish = False
-        self.last_action_time = asyncio.get_event_loop().time()
-        self.last_status = "Duel started."
 
-    def get_embed(self, action_log="The duel begins!"):
-        embed = discord.Embed(title="⚔️ PVP Duel", color=discord.Color.red())
-        
-        def status(p):
-            p_data = stats.get(str(p.id), {"level": 1})
-            txt = f"Lvl {p_data['level']} | HP: **{self.hp[p.id]}**"
-            if self.hp[p.id] <= 25: txt += " 💢 **RAGE**"
-            return txt
 
-        embed.add_field(name=self.p1.name, value=status(self.p1), inline=True)
-        embed.add_field(name=self.p2.name, value=status(self.p2), inline=True)
-        
-        turn_text = f"🚨 {self.turn.name} FINISHER!" if self.awaiting_finish else f"Turn: {self.turn.name}"
-        embed.description = f"{action_log}\n\n**{turn_text}**"
-        return embed
 
-    def update_buttons(self):
-        self.clear_items()
-        defender_id = self.p2.id if self.turn == self.p1 else self.p1.id
-        
-        if 0 < self.hp[defender_id] <= 15:
-            self.awaiting_finish = True
-            btn = discord.ui.Button(label="🔥 FINISHING SHOT", style=discord.ButtonStyle.secondary)
-            btn.callback = self.finisher_callback
-            self.add_item(btn)
-            return
 
-        self.awaiting_finish = False
-        self.add_item(self.punch_btn)
-        self.add_item(self.kick_btn)
-        if not self.uppercut_spent[self.turn.id]:
-            self.add_item(self.uppercut_btn)
 
-    async def finisher_callback(self, interaction: discord.Interaction):
-        if interaction.user.id != self.turn.id: return
-        attacker, defender = self.turn, (self.p2 if self.turn == self.p1 else self.p1)
-        self.last_action_time = asyncio.get_event_loop().time()
-        if random.choice(["heads", "tails"]) == "heads":
-            self.last_status = f"🪙 Heads! {attacker.name} hit the Finisher!"
-            await self.end_game(interaction, attacker, defender, self.last_status)
-        else:
-            self.turn = defender
-            self.last_status = "❌ Finisher missed!"
-            self.update_buttons()
-            await interaction.response.edit_message(embed=self.get_embed(self.last_status), view=self)
 
-    async def handle_attack(self, interaction, style):
-        if interaction.user.id != self.turn.id: return
-        attacker, defender = self.turn, (self.p2 if self.turn == self.p1 else self.p1)
-        dmg, fail, backfire = 0, 0, False
 
-        if style == "Punch":
-            fail, dmg = 10, random.randint(1, 20)
-            if dmg == 1: backfire = True
-        elif style == "Kick":
-            fail, dmg = 20, random.randint(5, 15)
-            if dmg == 5: backfire = True
-        elif style == "Uppercut":
-            fail, dmg = 40, random.randint(16, 26)
-            self.uppercut_spent[attacker.id] = True
 
-        if not backfire and dmg > 0 and self.hp[attacker.id] <= 25: dmg += 5
-        
-        if backfire:
-            self.hp[attacker.id] -= 5
-            log = f"🥴 {attacker.name} tripped! -5 HP backfire."
-        elif random.randint(1, 100) <= fail:
-            log = f"🛡️ {attacker.name} missed the {style}!"
-        else:
-            self.hp[defender.id] -= dmg
-            log = f"💥 {attacker.name} landed {style} for {dmg} damage!"
-
-        self.last_action_time = asyncio.get_event_loop().time()
-        self.last_status = log
-
-        if self.hp[defender.id] <= 0:
-            await self.end_game(interaction, attacker, defender, log)
-        elif self.hp[attacker.id] <= 0:
-            await self.end_game(interaction, defender, attacker, f"{log}\n{attacker.name} knocked themselves out!")
-        else:
-            if self.hp[defender.id] > 15:
-                self.turn = defender
-            self.update_buttons()
-            await interaction.response.edit_message(embed=self.get_embed(log), view=self)
-
-    async def end_game(self, interaction, winner, loser, log):
-        active_games.pop(self.message.id, None)
-        await update_stats(winner, loser, GAME_DUEL)
-        active_fighters.pop(winner.id, None)
-        active_fighters.pop(loser.id, None)
-        remove_users_from_game([winner.id, loser.id])
-        await interaction.response.edit_message(content=f"{log}\n🏆 **{winner.name} WINS! (+50 XP)**", embed=self.get_embed(), view=None)
-        self.stop()
-
-    @discord.ui.button(label="Punch", style=discord.ButtonStyle.primary)
-    async def punch_btn(self, interaction, btn): await self.handle_attack(interaction, "Punch")
-    @discord.ui.button(label="Kick", style=discord.ButtonStyle.success)
-    async def kick_btn(self, interaction, btn): await self.handle_attack(interaction, "Kick")
-    @discord.ui.button(label="Uppercut", style=discord.ButtonStyle.danger)
-    async def uppercut_btn(self, interaction, btn): await self.handle_attack(interaction, "Uppercut")
-
-
-class RPSView(discord.ui.View):
-    def __init__(self, p1, p2, message=None):
-        super().__init__(timeout=120)
-        self.p1 = p1
-        self.p2 = p2
-        self.message = message
-        self.choices = {}
-
-    def get_embed(self, text="Rock-Paper-Scissors"):
-        # Hide individual choices until both have selected;
-        # show [CHOSEN] for players who already picked
-        c1 = self.choices.get(self.p1.id)
-        c2 = self.choices.get(self.p2.id)
-
-        def label(p, c):
-            if c is None:
-                return "..."
-            if c1 is not None and c2 is not None:
-                return c
-            return "[CHOSEN]"
-
-        p1_status = label(self.p1, c1)
-        p2_status = label(self.p2, c2)
-
-        status = f"{self.p1.name}: {p1_status} | {self.p2.name}: {p2_status}"
-
-        if c1 is not None and c2 is not None:
-            # both selected and visible
-            status = f"{self.p1.name}: {c1} | {self.p2.name}: {c2}"
-
-        embed = discord.Embed(title="✊ Rock Paper Scissors", description=f"{text}\n{status}", color=discord.Color.purple())
-        return embed
-
-    async def resolve(self):
-        c1 = self.choices.get(self.p1.id)
-        c2 = self.choices.get(self.p2.id)
-        result = None
-        if c1 == c2:
-            result = "draw"
-        elif (c1 == 'rock' and c2 == 'scissors') or (c1 == 'paper' and c2 == 'rock') or (c1 == 'scissors' and c2 == 'paper'):
-            result = 'p1'
-        else:
-            result = 'p2'
-
-        if result == 'draw':
-            active_games.pop(self.message.id, None)
-            if self.p1.id in active_fighters:
-                active_fighters.pop(self.p1.id, None)
-            if self.p2.id in active_fighters:
-                active_fighters.pop(self.p2.id, None)
-            remove_users_from_game([self.p1.id, self.p2.id])
-            await self.message.edit(embed=self.get_embed("It is a draw! Rematch by reusing /rps command."), view=None)
-            return
-
-        winner = self.p1 if result == 'p1' else self.p2
-        loser = self.p2 if result == 'p1' else self.p1
-        active_games.pop(self.message.id, None)
-        if winner.id in active_fighters:
-            active_fighters.pop(winner.id, None)
-        if loser.id in active_fighters:
-            active_fighters.pop(loser.id, None)
-        await update_stats(winner, loser, GAME_RPS)
-        remove_users_from_game([self.p1.id, self.p2.id])
-
-        await self.message.edit(embed=discord.Embed(title="🎉 RPS Result", description=f"{winner.name} wins! ({c1} vs {c2})", color=discord.Color.gold()), view=None)
-
-    async def choose(self, interaction, choice):
-        if interaction.user.id not in (self.p1.id, self.p2.id):
-            return await interaction.response.send_message("You are not in this RPS match.", ephemeral=True)
-        if interaction.user.id in self.choices:
-            return await interaction.response.send_message("You already chose.", ephemeral=True)
-
-        self.choices[interaction.user.id] = choice
-        await interaction.response.send_message(f"You chose {choice}.", ephemeral=True)
-
-        await self.message.edit(embed=self.get_embed())
-
-        if len(self.choices) == 2:
-            await self.resolve()
-
-    @discord.ui.button(label="Rock", style=discord.ButtonStyle.primary)
-    async def rock_btn(self, interaction, button):
-        await self.choose(interaction, 'rock')
-
-    @discord.ui.button(label="Paper", style=discord.ButtonStyle.success)
-    async def paper_btn(self, interaction, button):
-        await self.choose(interaction, 'paper')
-
-    @discord.ui.button(label="Scissors", style=discord.ButtonStyle.danger)
-    async def scissors_btn(self, interaction, button):
-        await self.choose(interaction, 'scissors')
-
-
-class RRView(discord.ui.View):
-    def __init__(self, players, message=None):
-        super().__init__(timeout=300)
-        self.players = list(players)
-        self.message = message
-        self.current = 0
-        self.last_action_time = asyncio.get_event_loop().time()
-        self.notified = False
-        self.chamber = None
-        self.running = True
-        self.eliminated = []
-        self.auto_task = asyncio.create_task(self.auto_watch())
-
-    def get_status(self):
-        alive = ', '.join([p.name for p in self.players])
-        return f"Current: {self.players[self.current].name}\nAlive: {alive}"
-
-    def get_embed(self, text="Russian Roulette"):
-        embed = discord.Embed(title="🔫 Russian Roulette", description=f"{text}\n{self.get_status()}", color=discord.Color.dark_red())
-        return embed
-
-    async def end_game(self, winner):
-        active_games.pop(self.message.id, None)
-        losers = [p for p in self.eliminated if p.id != winner.id]
-        # Include any not-eliminated players except winner if they are still in players list
-        losers += [p for p in self.players if p.id != winner.id]
-
-        await update_stats_rr(winner, losers)
-        remove_users_from_game([p.id for p in self.players] + [p.id for p in self.eliminated])
-        for p in self.players + self.eliminated:
-            active_fighters.pop(p.id, None)
-        self.running = False
-        if self.auto_task and not self.auto_task.done():
-            self.auto_task.cancel()
-        await self.message.edit(embed=discord.Embed(title="🏆 RR Winner", description=f"{winner.name} survives and wins!", color=discord.Color.gold()), view=None)
-        self.stop()
-
-    def _use_chamber(self):
-        if self.chamber is not None:
-            chamber = self.chamber
-            self.chamber = None
-        else:
-            chamber = random.randint(1, 6)
-        return chamber
-
-    async def process_shot(self, actor, chamber):
-        if chamber == 1:
-            dead = self.players.pop(self.current)
-            self.eliminated.append(dead)
-            active_fighters.pop(dead.id, None)
-            remove_users_from_game([dead.id])
-
-            if len(self.players) == 1:
-                await self.message.channel.send(f"💥 {dead.name} is dead. {self.players[0].name} wins!")
-                await self.end_game(self.players[0])
-                return
-            else:
-                if self.current >= len(self.players):
-                    self.current = 0
-                await self.message.channel.send(f"💥 {dead.name} is dead.")
-                await self.message.edit(embed=self.get_embed(f"{dead.name} died. Next turn."))
-                self.last_action_time = asyncio.get_event_loop().time()
-                self.notified = False
-                return
-        else:
-            self.current = (self.current + 1) % len(self.players)
-            await self.message.channel.send("🟢 Click! You're alive.")
-            await self.message.edit(embed=self.get_embed(f"{actor.name} is safe. Next turn."))
-            self.last_action_time = asyncio.get_event_loop().time()
-            self.notified = False
-
-    @discord.ui.button(label="Pull Trigger", style=discord.ButtonStyle.danger)
-    async def pull(self, interaction, button):
-        actor = interaction.user
-        if actor.id != self.players[self.current].id:
-            return await interaction.response.send_message("Not your turn.", ephemeral=True)
-
-        chamber = self._use_chamber()
-        await interaction.response.send_message(f"🎯 {actor.name} pulled the trigger (chamber={chamber})", ephemeral=False)
-        await self.process_shot(actor, chamber)
-
-    @discord.ui.button(label="Spin Barrel", style=discord.ButtonStyle.secondary)
-    async def spin(self, interaction, button):
-        actor = interaction.user
-        if actor.id != self.players[self.current].id:
-            return await interaction.response.send_message("Not your turn.", ephemeral=True)
-
-        self.chamber = random.randint(1, 6)
-        self.last_action_time = asyncio.get_event_loop().time()
-        self.notified = False
-        await interaction.response.send_message(f"🎲 {actor.name} spun the barrel (next shot is set).", ephemeral=False)
-        await self.message.edit(embed=self.get_embed(f"{actor.name} spun the barrel."))
-
-    async def auto_watch(self):
-        try:
-            while self.running and len(self.players) > 1:
-                now = asyncio.get_event_loop().time()
-                elapsed = now - self.last_action_time
-                if elapsed >= 30:
-                    actor = self.players[self.current]
-                    await self.message.channel.send(f"⏰ {actor.mention} took too long; auto pulling trigger.")
-                    chamber = self._use_chamber()
-                    await self.process_shot(actor, chamber)
-                elif elapsed >= 15 and not self.notified:
-                    actor = self.players[self.current]
-                    self.notified = True
-                    await self.message.channel.send(f"⏰ {actor.mention}, your turn in RR. You have 15s to act.")
-                await asyncio.sleep(1)
-        except asyncio.CancelledError:
-            pass
-
-@bot.command()
-async def duel(ctx, opponent: discord.Member):
-    if opponent.bot or opponent == ctx.author:
-        return await ctx.send("You cannot duel bots or yourself!")
-
-    if ctx.author.id in active_fighters or opponent.id in active_fighters or not user_can_join_game(ctx.author.id) or not user_can_join_game(opponent.id):
-        return await ctx.send("❌ One of you is already in a duel or in another game!")
-
-    # Placeholder to reserve the spot
-    active_fighters[ctx.author.id] = "PENDING"
-    active_fighters[opponent.id] = "PENDING"
-
-    view = ChallengeView(ctx.author, opponent)
-    msg = await ctx.send(f"⚔️ {opponent.mention}, {ctx.author.mention} wants to duel! (60s to Respond)", view=view)
-    
-    await view.wait()
-    
-    if view.accepted:
-        duel_v = DuelView(ctx.author, opponent, message=msg)
-        active_fighters[ctx.author.id] = duel_v
-        active_fighters[opponent.id] = duel_v
-        assign_users_to_game([ctx.author.id, opponent.id], GAME_DUEL)
-        duel_v.update_buttons()
-        active_games[msg.id] = {'view': duel_v}
-        await msg.edit(content=None, embed=duel_v.get_embed(), view=duel_v)
-    else:
-        active_fighters.pop(ctx.author.id, None)
-        active_fighters.pop(opponent.id, None)
-        await msg.edit(content="Challenge declined or timed out.", view=None)
-
-@bot.command()
-async def rps(ctx, opponent: discord.Member):
-    if opponent.bot or opponent == ctx.author:
-        return await ctx.send("You cannot play RPS against bots or yourself!")
-
-    if not user_can_join_game(ctx.author.id) or not user_can_join_game(opponent.id):
-        return await ctx.send("One of you is already in a game.")
-
-    assign_users_to_game([ctx.author.id, opponent.id], GAME_RPS)
-    view = ChallengeView(ctx.author, opponent)
-    msg = await ctx.send(f"✊🎏 {opponent.mention}, {ctx.author.mention} challenged you to RPS! (60s)", view=view)
-    await view.wait()
-
-    if view.accepted:
-        rps_view = RPSView(ctx.author, opponent, message=msg)
-        active_fighters[ctx.author.id] = rps_view
-        active_fighters[opponent.id] = rps_view
-        active_games[msg.id] = {'view': rps_view}
-        await msg.edit(content=None, embed=rps_view.get_embed(), view=rps_view)
-    else:
-        remove_users_from_game([ctx.author.id, opponent.id])
-        await msg.edit(content="RPS challenge declined or timed out.", view=None)
-
-
-@bot.command()
-async def rr(ctx, action: str = None, lobby_id: str = None):
-    guild = ctx.guild
-    if not guild:
-        return await ctx.send("Russian Roulette is a server/game command, not DM.")
-
-    # If command is run inside a thread, keep the thread as notification only,
-    # and send the actual main game control message into the parent channel.
-    target_channel = ctx.channel
-    if isinstance(ctx.channel, discord.Thread) and ctx.channel.parent:
-        await ctx.send(f"ℹ️ Russian Roulette controls are not usable inside a thread; using parent channel {ctx.channel.parent.mention} for the game menu.")
-        target_channel = ctx.channel.parent
-
-    async def reply(msg):
-        if isinstance(ctx, InteractionContext):
-            return await ctx.send(msg)
-        return await target_channel.send(msg)
-
-    action = (action or "status").lower()
-    server_lobbies = rr_lobbies.setdefault(guild.id, {})
-
-    # Determine requested lobby ID vs lobby the user is in (membership)
-    normalized_lobby_id = normalize_lobby_id(lobby_id)
-    requested_lobby_id = normalized_lobby_id if normalized_lobby_id else None
-    member_lobby_id = None
-    for lid, lobby in server_lobbies.items():
-        if ctx.author in lobby['players']:
-            member_lobby_id = lid
-            break
-
-    # Block if user is in a non-RR game and attempting RR actions
-    if action in ('create', 'join', 'start') and ctx.author.id in player_game and player_game[ctx.author.id] != GAME_RR:
-        return await reply(f"🚫 You are already in another game ({player_game[ctx.author.id]}), cannot {action} RR.")
-
-    if action == 'create':
-        if member_lobby_id:
-            return await reply(f"You are already in lobby '{member_lobby_id}', cannot create another.")
-        if not user_can_join_game(ctx.author.id):
-            return await reply("You are already in another game.")
-
-        lid = create_rr_lobby_id(guild.id, lobby_id)
-        if not lid:
-            return await reply("Unable to create a lobby ID (max 6 chars and capacity exceeded).")
-
-        server_lobbies[lid] = {'host': ctx.author.id, 'host_name': ctx.author.name, 'players': [ctx.author], 'message': None}
-        assign_users_to_game([ctx.author.id], GAME_RR)
-        save_lobbies_state()
-        return await reply(f"🔫 RR lobby '{lid}' created by {ctx.author.mention}. Join with `,rr join {lid}` or `/rr action:join lobby_id:{lid}`. The host can start with `,rr start {lid}` or `/rr action:start lobby_id:{lid}`.")
-
-    if action == 'join':
-        if not requested_lobby_id:
-            return await reply("Specify a lobby ID with `,rr join <id>` or choose `join` in `/rr`.")
-        if member_lobby_id:
-            return await reply(f"You are already in lobby '{member_lobby_id}', cannot join another.")
-        if not user_can_join_game(ctx.author.id):
-            return await reply("You are already in another game.")
-
-        lobby = server_lobbies.get(requested_lobby_id)
-        if not lobby:
-            return await reply(f"No RR lobby '{requested_lobby_id}' exists.")
-        if ctx.author in lobby['players']:
-            return await reply("You are already in this RR lobby.")
-        if len(lobby['players']) >= 6:
-            return await reply("RR lobby is full (max 6 players).")
-
-        lobby['players'].append(ctx.author)
-        assign_users_to_game([ctx.author.id], GAME_RR)
-        save_lobbies_state()
-        return await reply(f"✅ {ctx.author.mention} joined RR lobby '{requested_lobby_id}' ({len(lobby['players'])}/6).")
-
-    if action == 'leave':
-        chosen_id = requested_lobby_id or member_lobby_id
-        if not chosen_id:
-            return await reply("No RR lobby specified and you're not in any lobby. Use `,rr leave <id>` or choose `leave` in `/rr`.")
-
-        lobby = server_lobbies.get(chosen_id)
-        if lobby and ctx.author in lobby['players']:
-            lobby['players'].remove(ctx.author)
-            remove_users_from_game([ctx.author.id])
-            if ctx.author.id == lobby['host'] and lobby['players']:
-                lobby['host'] = lobby['players'][0].id
-                lobby['host_name'] = lobby['players'][0].name
-            if len(lobby['players']) < 2:
-                remaining = [p.id for p in lobby['players']]
-                server_lobbies.pop(chosen_id, None)
-                if remaining:
-                    remove_users_from_game(remaining)
-                save_lobbies_state()
-                return await reply(f"{ctx.author.mention} left. RR lobby '{chosen_id}' dissolved (too few players).")
-            save_lobbies_state()
-            return await reply(f"{ctx.author.mention} left RR lobby '{chosen_id}' ({len(lobby['players'])}/6).")
-
-        # leaving active game mid-match
-        if ctx.author.id in player_game and player_game[ctx.author.id] == GAME_RR and ctx.author.id in active_fighters:
-            rr_view = active_fighters.get(ctx.author.id)
-            if isinstance(rr_view, RRView):
-                for p in rr_view.players:
-                    if p.id == ctx.author.id:
-                        rr_view.players.remove(p)
-                        break
-                active_fighters.pop(ctx.author.id, None)
-                remove_users_from_game([ctx.author.id])
-
-                if len(rr_view.players) == 1:
-                    winner = rr_view.players[0]
-                    await rr_view.end_game(winner)
-                    return await ctx.send(f"{ctx.author.mention} left RR game. {winner.name} wins by default.")
-
-                if rr_view.current >= len(rr_view.players):
-                    rr_view.current = 0
-
-                await rr_view.message.edit(embed=rr_view.get_embed(f"{ctx.author.name} left the game."))
-                return await reply(f"{ctx.author.mention} left the active RR game.")
-
-        return await reply("You are not in an RR lobby or active RR game.")
-
-    if action == 'start':
-        chosen_id = requested_lobby_id or member_lobby_id
-        if not chosen_id:
-            return await reply("Specify a lobby ID or join a lobby first. Use `,rr start <id>` or choose `start` in `/rr`.")
-        lobby = server_lobbies.get(chosen_id)
-        if not lobby:
-            return await reply(f"No RR lobby '{chosen_id}' exists.")
-        if ctx.author.id != lobby['host']:
-            return await reply("Only the RR host can start the game.")
-
-        players = lobby['players']
-        if len(players) < 2:
-            return await reply("Need at least 2 players to start.")
-
-        for p in players:
-            if p.bot:
-                return await reply("All players must be real users not bots.")
-            if p.id in player_game and player_game[p.id] != GAME_RR:
-                return await reply("All players must not be in another active game.")
-
-        for p in players:
-            assign_users_to_game([p.id], GAME_RR)
-
-        # Parent info message should be in parent channel, with basic text.
-        if isinstance(ctx.channel, discord.Thread):
-            parent_channel = ctx.channel.parent
-            thread_channel = ctx.channel
-        else:
-            parent_channel = ctx.channel
-            thread_channel = None
-
-        parent_msg = await parent_channel.send(f"🔫 RR '{chosen_id}' initialized. Game thread will contain the action menu and live updates.")
-
-        if thread_channel is None:
-            try:
-                thread_channel = await parent_msg.create_thread(name=f"RR {chosen_id}")
-                await thread_channel.send(f"ℹ️ Thread created for RR {chosen_id}. Game actions occur here.")
-            except Exception:
-                return await reply("Failed to create game thread. Please try again.")
-        else:
-            await thread_channel.send(f"ℹ️ Using existing thread for RR {chosen_id}.")
-
-        rr_view = RRView(players, message=None)
-        game_msg = await thread_channel.send(embed=rr_view.get_embed(f"RR {chosen_id} started with {', '.join(p.name for p in players)}"), view=rr_view)
-        rr_view.message = game_msg
-
-        for p in players:
-            active_fighters[p.id] = rr_view
-
-        server_lobbies.pop(chosen_id, None)
-        save_lobbies_state()
-
-        active_games[game_msg.id] = {'view': rr_view}
-
-        if isinstance(ctx, InteractionContext):
-            await ctx.send(f"✅ RR '{chosen_id}' started in {thread_channel.mention}.")
-        return game_msg
-
-
-    if action == 'status':
-        status_id = requested_lobby_id or member_lobby_id
-        if status_id:
-            lobby = server_lobbies.get(status_id)
-            if not lobby:
-                return await reply(f"No RR lobby '{status_id}' exists.")
-            host_member = guild.get_member(lobby['host'])
-            host_mention = host_member.mention if host_member else lobby.get('host_name', 'unknown')
-            players_list = ', '.join([p.name for p in lobby['players']])
-            return await reply(f"🔫 RR lobby '{status_id}' host: {host_mention}\nPlayers ({len(lobby['players'])}/6): {players_list}\nUse `,rr join {status_id}`, `,rr leave {status_id}`, or `,rr start {status_id}`; slash users can choose the matching action in `/rr`.")
-
-        if server_lobbies:
-            lines = []
-            for lid, l in server_lobbies.items():
-                host_name = guild.get_member(l['host']).name if guild.get_member(l['host']) else 'unknown'
-                lines.append(f"{lid}: host={host_name}, players={len(l['players'])}/6")
-            return await reply("🔫 Active RR lobbies:\n" + "\n".join(lines))
-        return await reply("No RR lobby active. Create one with `,rr create [lobby_id]` or choose `create` in `/rr`.")
-
-    return await reply("RR actions: create, join, leave, start, or status. Use `,rr <action> [lobby_id]` or choose an action in `/rr`.")
 
 
 def _name_for_deletion(author):
@@ -1874,14 +949,14 @@ async def force_cancel(ctx, member: discord.Member):
             await ctx.send(f"✅ RPS between {p1.name} and {p2.name} has been terminated.")
             return
 
-        if isinstance(view, RRView):
+        if isinstance(view, RussianRouletteView):
             players = view.players.copy()
             for p in players:
                 active_fighters.pop(p.id, None)
             remove_users_from_game([p.id for p in players])
 
             if view.message:
-                await view.message.edit(content="⚠️ RR match force-canceled by Admin.", embed=None, view=None)
+                await view.message.edit(content="⚠️ Russian Roulette match force-canceled by Admin.", embed=None, view=None)
             view.stop()
             await ctx.send(f"✅ Russian Roulette game has been terminated.")
             return
@@ -1923,7 +998,7 @@ async def force_cancel(ctx, member: discord.Member):
         await ctx.send(f"✅ Pending status for {member.name} cleared.")
         return
 
-    # If the member is in an RR lobby (queue), cancel that too
+    # If the member is in a Russian Roulette lobby (queue), cancel that too
     for guild_id, lobbies in rr_lobbies.items():
         for lobby_id, lobby in list(lobbies.items()):
             if any(p.id == member.id for p in lobby['players']):
@@ -1937,9 +1012,9 @@ async def force_cancel(ctx, member: discord.Member):
 
                 if len(lobby['players']) < 2:
                     lobbies.pop(lobby_id, None)
-                    await ctx.send(f"✅ RR lobby '{lobby_id}' closed because host left/was force-canceled.")
+                    await ctx.send(f"✅ Russian Roulette lobby '{lobby_id}' closed because host left/was force-canceled.")
                 else:
-                    await ctx.send(f"✅ {member.name} was removed from RR lobby '{lobby_id}' by force-cancel.")
+                    await ctx.send(f"✅ {member.name} was removed from Russian Roulette lobby '{lobby_id}' by force-cancel.")
 
                 return
 
@@ -1996,162 +1071,15 @@ async def lobby(ctx):
         desc.append("No pending Mafia lobbies.")
 
     if rr_pending:
-        desc.append("**RR lobbies:**")
+        desc.append("**Russian Roulette lobbies:**")
         for lid, data in rr_pending.items():
             desc.append(f"- `{lid}`: host {data.get('host_name','Unknown')} ({len(data.get('players',[]))} players)")
     else:
-        desc.append("No pending RR lobbies.")
+        desc.append("No pending Russian Roulette lobbies.")
 
     await ctx.send(embed=discord.Embed(title='Lobby Overview', description='\n'.join(desc), color=discord.Color.dark_gold()))
 
 
-@bot.command()
-async def mafia(ctx, action: str = None, lobby_id: str = None, *, rest: str = None):
-    guild = ctx.guild
-    action = (action or 'status').lower()
-    server_lobbies = mafia_lobbies.setdefault(guild.id if guild else 0, {})
-    member_lobby = None
-    for lid, lobby in server_lobbies.items():
-        if ctx.author in lobby['players']:
-            member_lobby = lid
-            break
-
-    if action in ('create', 'join', 'start') and ctx.author.id in player_game and player_game[ctx.author.id] != GAME_MAFIA:
-        return await ctx.send(f"🚫 You are already in another game ({player_game[ctx.author.id]}), cannot {action} Mafia.")
-
-    if action == 'create':
-        if member_lobby:
-            return await ctx.send(f"You are already in Mafia lobby '{member_lobby}'.")
-        if not user_can_join_game(ctx.author.id):
-            return await ctx.send("You are already in another game.")
-
-        lid = normalize_lobby_id(lobby_id or str(random.randint(100, 999)))
-        if not lid:
-            return await ctx.send("Invalid lobby ID.")
-        if lid in server_lobbies:
-            return await ctx.send("Lobby ID taken, choose another.")
-
-        server_lobbies[lid] = {'host': ctx.author.id, 'host_name': ctx.author.name, 'players': [ctx.author]}
-        assign_users_to_game([ctx.author.id], GAME_MAFIA)
-        save_lobbies_state()
-        return await ctx.send(f"🟡 Mafia lobby '{lid}' created. Join with `,mafia join {lid}` or `/mafia action:join lobby_id:{lid}`. The host can start with `,mafia start {lid}` or `/mafia action:start lobby_id:{lid}`.")
-
-    if action == 'join':
-        if not lobby_id:
-            return await ctx.send("Specify a lobby ID with `,mafia join <id>` or choose `join` in `/mafia`.")
-        if member_lobby:
-            return await ctx.send(f"You are already in Mafia lobby '{member_lobby}'.")
-        if not user_can_join_game(ctx.author.id):
-            return await ctx.send("You are already in another game.")
-
-        lobby = server_lobbies.get(lobby_id)
-        if not lobby:
-            return await ctx.send(f"No Mafia lobby '{lobby_id}'.")
-        if ctx.author in lobby['players']:
-            return await ctx.send("You are already in this Mafia lobby.")
-
-        lobby['players'].append(ctx.author)
-        assign_users_to_game([ctx.author.id], GAME_MAFIA)
-        save_lobbies_state()
-        return await ctx.send(f"✅ {ctx.author.mention} joined Mafia lobby '{lobby_id}' ({len(lobby['players'])} players).")
-
-    if action in ('leave', 'quit'):
-        lid = lobby_id or member_lobby
-
-        active_game = None
-        for gid, g in active_mafia_games.items():
-            if ctx.author in g.players:
-                active_game = g
-                break
-
-        if active_game:
-            active_game.remove_player(ctx.author)
-            remove_users_from_game([ctx.author.id])
-            active_fighters.pop(ctx.author.id, None)
-
-            if len(active_game.alive) <= 2:
-                await active_game.channel.send(f"🏁 Game ended because player left; mafia or town wins lab check.")
-                await active_game.end_game()
-                return await ctx.send(f"You left active Mafia game '{active_game.lobby_id}' and game ended.")
-
-            if active_game.status_message:
-                await active_game.status_message.edit(embed=active_game.status_embed())
-            return await ctx.send(f"You left active Mafia game '{active_game.lobby_id}'.")
-
-        if not lid:
-            return await ctx.send("You are not in a Mafia lobby.")
-
-        lobby = server_lobbies.get(lid)
-        if not lobby or ctx.author not in lobby['players']:
-            return await ctx.send("You are not in that Mafia lobby.")
-
-        lobby['players'].remove(ctx.author)
-        remove_users_from_game([ctx.author.id])
-
-        if ctx.author.id == lobby['host'] and lobby['players']:
-            lobby['host'] = lobby['players'][0].id
-            lobby['host_name'] = lobby['players'][0].name
-
-        if len(lobby['players']) < 3:
-            server_lobbies.pop(lid, None)
-            save_lobbies_state()
-            return await ctx.send(f"Mafia lobby '{lid}' dissolved (too few players).")
-
-        save_lobbies_state()
-        return await ctx.send(f"Left Mafia lobby '{lid}'.")
-
-    if action == 'status':
-        if not server_lobbies:
-            return await ctx.send("No Mafia lobbies.")
-        desc = []
-        for lid, lobby in server_lobbies.items():
-            desc.append(f"- `{lid}` host {lobby['host_name']} ({len(lobby['players'])} players)")
-        return await ctx.send(embed=discord.Embed(title='Mafia Lobbies', description='\n'.join(desc), color=discord.Color.dark_blue()))
-
-    if action == 'start':
-        lid = lobby_id or member_lobby
-        if not lid:
-            return await ctx.send("Specify lobby ID or be in a lobby.")
-        lobby = server_lobbies.get(lid)
-        if not lobby:
-            return await ctx.send(f"No Mafia lobby '{lid}'.")
-        if ctx.author.id != lobby['host']:
-            return await ctx.send("Only the lobby host can start.")
-        if len(lobby['players']) < 3:
-            return await ctx.send("Need at least 3 players to start Mafia.")
-
-        game = MafiaGame(guild.id, ctx.channel, ctx.author, lid)
-        for p in lobby['players']:
-            game.add_player(p)
-        if not game.start():
-            return await ctx.send("Unable to start Mafia.")
-
-        active_mafia_games[lid] = game
-        server_lobbies.pop(lid, None)
-        for p in game.players:
-            active_games[p.id] = {'view': None}
-            active_fighters[p.id] = game
-
-        save_lobbies_state()
-
-        if isinstance(ctx.channel, discord.Thread):
-            thread_channel = ctx.channel
-        else:
-            kickoff = await ctx.send(f"🔪 Mafia '{lid}' started. Thread created for gameplay.")
-            thread_channel = await kickoff.create_thread(name=f"Mafia {lid}")
-
-        status_msg = await thread_channel.send(embed=game.status_embed())
-        game.status_message = status_msg
-        game.channel = thread_channel
-
-        await ctx.send(f"✅ Mafia '{lid}' started in thread {thread_channel.mention}.")
-        await game.send_mafia_menu()
-        return
-
-    if action == 'vote':
-        return await ctx.send('Voting is now handled by buttons in the game thread. Use the vote buttons during voting phase.')
-
-    return await ctx.send("Unknown Mafia action. Use `,mafia <action> [lobby_id]` or choose an action in `/mafia`.")
 
 
 
@@ -2211,7 +1139,7 @@ async def leaderboard(ctx, mode: str = 'overall'):
 
     if mode in ['duel', 'rps', 'rr', 'mafia', 'town']:
         field = f'wins_{mode}'
-        title = f'🏆 Top {mode.upper()} Fighters'
+        title = f'🏆 Top {"Russian Roulette" if mode == "rr" else mode.upper()} Fighters'
     elif mode in ['level', 'server']:
         field = 'level'
         title = '🏆 Top Fighters (Level)'
@@ -2265,7 +1193,7 @@ async def stats_check(ctx, member: discord.Member = None):
         f"**Total Wins:** {d.get('wins',0)}\n"
         f"**Duel Wins:** {d.get('wins_duel',0)}\n"
         f"**RPS Wins:** {d.get('wins_rps',0)}\n"
-        f"**RR Wins:** {d.get('wins_rr',0)}"
+        f"**Russian Roulette Wins:** {d.get('wins_rr',0)}"
     ), inline=True)
     emb.add_field(name="Mafia Record", value=(
         f"**Mafia Wins:** {d.get('wins_mafia',0)}\n"
@@ -2276,7 +1204,7 @@ async def stats_check(ctx, member: discord.Member = None):
     emb.add_field(name="Games Played", value=(
         f"**Duel:** {d.get('games_duel',0)}\n"
         f"**RPS:** {d.get('games_rps',0)}\n"
-        f"**RR:** {d.get('games_rr',0)}\n"
+        f"**Russian Roulette:** {d.get('games_rr',0)}\n"
         f"**Mafia:** {d.get('games_mafia',0)}"
     ), inline=False)
     await ctx.send(embed=emb)
@@ -2304,68 +1232,22 @@ async def streaks(ctx):
 
 
 def build_help_embed():
-    emb = discord.Embed(title=f"{BOT_NAME} // Fight Club Help", color=discord.Color.green())
-    emb.description = (
-        "Villain is the server game bot for duels, RPS, RR, Mafia, and more.\n"
-        "Use `/` commands in supported servers. Admin controls remain `,e` in DM only.\n"
-        "Want full command details? Use `/info command:<name>`."
-    )
-    emb.add_field(name="Core Battles", value=(
-        "`/duel opponent:@user` — challenge someone to a 1v1 duel.\n"
-        "`/rps opponent:@user` — start Rock-Paper-Scissors (RPS).\n"
-        "`/cancel` — auto-resolve your current duel."
-    ), inline=False)
-    emb.add_field(name="Server Games", value=(
-        "`/rr action:create [lobby_id]` — create a Russian Roulette lobby.\n"
-        "`/rr action:join lobby_id:<id>` — join a lobby; actions also include leave, start, and status.\n"
-        "`/mafia action:create [lobby_id]` — create a Mafia lobby.\n"
-        "`/mafia action:join lobby_id:<id>` — join a lobby; actions also include leave, start, and status.\n"
-        "`/lobby` — list open RR and Mafia lobbies."
-    ), inline=False)
-    emb.add_field(name="Stats & Rankings", value=(
-        "`/stats_check [member]` — show player stats.\n"
-        "`/game_state [member]` — inspect an active game.\n"
-        "`/leaderboard [overall|duel|rps|rr|level]` — top performers.\n"
-        "`/streaks` — highest streak leaderboard."
-    ), inline=False)
-    emb.add_field(name="Help & Admin", value=(
-        "`/help [topic]` — show help; topics include `rr` and `mafia`.\n"
-        "`/info command:<name>` — show details for a command.\n"
-        "`/force_cancel member:@user` — admin-only game cancellation.\n"
-        "Owner/admin controls are available with `,e` in DMs only."
-    ), inline=False)
-    emb.add_field(name="Reminder", value="Only one active game per player at a time. Choose the right game style and keep matches fair.", inline=False)
-    emb.add_field(name="Support Server", value=SUPPORT_SERVER_INVITE, inline=False)
-    emb.set_footer(text=f"{BOT_NAME} — Villain Support")
-    return emb
+    return markdown_embed(load_help_document("main.md"), discord.Color.green())
 
 
 @bot.command(name='help')
 async def _help(ctx, topic: str = None):
     if topic:
-        sub = topic.lower()
-        if sub == 'rr':
-            emb = discord.Embed(title='Russian Roulette Help', color=discord.Color.green())
-            emb.description = (
-                "`/rr action:create [lobby_id]` — create a lobby.\n"
-                "`/rr action:join lobby_id:<id>` — join a lobby.\n"
-                "`/rr action:leave [lobby_id]` — leave a lobby or active game.\n"
-                "`/rr action:start [lobby_id]` — start the host's lobby.\n"
-                "`/rr action:status [lobby_id]` — show lobby status."
+        sub = topic.lower().replace(" ", "_")
+        if sub in ("rr", "russian_roulette"):
+            document = load_help_document("russian_roulette.md")
+        elif sub == "mafia":
+            document = load_help_document("mafia.md")
+        else:
+            return await ctx.send(
+                f"Unknown help topic `{topic}`. Try `/help`, `/help russian_roulette`, or `/help mafia`."
             )
-            return await ctx.send(embed=emb)
-        if sub == 'mafia':
-            emb = discord.Embed(title='Mafia Help', color=discord.Color.green())
-            emb.description = (
-                "`/mafia action:create [lobby_id]` — create a Mafia lobby.\n"
-                "`/mafia action:join lobby_id:<id>` — join a lobby.\n"
-                "`/mafia action:start [lobby_id]` — start the host's lobby.\n"
-                "`/mafia action:leave [lobby_id]` — leave a lobby or active game.\n"
-                "`/mafia action:status` — show open Mafia lobbies.\n"
-                "Voting is handled with buttons in the game thread."
-            )
-            return await ctx.send(embed=emb)
-        return await ctx.send(f"Unknown help topic `{topic}`. Try `/help`, `/help rr`, or `/help mafia`.")
+        return await ctx.send(embed=markdown_embed(document, discord.Color.green()))
     await ctx.send(embed=build_help_embed())
 
 
@@ -2420,7 +1302,7 @@ async def info_slash(interaction: discord.Interaction, command: str):
 
 
 @bot.tree.command(name='help', description='Show the Villain command help menu.')
-@app_commands.describe(topic='Optional help topic like mafia or uno')
+@app_commands.describe(topic='Optional help topic like Russian Roulette or Mafia')
 async def help_slash(interaction: discord.Interaction, topic: str = None):
     await interaction.response.defer()
     ctx = InteractionContext(interaction)
@@ -2463,12 +1345,12 @@ async def game_state_slash(interaction: discord.Interaction, member: discord.Mem
 
 
 @bot.tree.command(name='leaderboard', description='Show the leaderboard by category.')
-@app_commands.describe(mode='Leaderboard category: overall, duel, rps, rr, level')
+@app_commands.describe(mode='Leaderboard category: overall, duel, RPS, Russian Roulette, level')
 @app_commands.choices(mode=[
     app_commands.Choice(name='overall', value='overall'),
     app_commands.Choice(name='duel', value='duel'),
     app_commands.Choice(name='rps', value='rps'),
-    app_commands.Choice(name='rr', value='rr'),
+    app_commands.Choice(name='Russian Roulette', value='rr'),
     app_commands.Choice(name='level', value='level'),
 ])
 async def leaderboard_slash(interaction: discord.Interaction, mode: str = 'overall'):
@@ -2480,13 +1362,13 @@ async def streaks_slash(interaction: discord.Interaction):
     await run_text_command_as_slash(interaction, 'streaks')
 
 
-@bot.tree.command(name='lobby', description='Show open RR and Mafia lobbies in this server.')
+@bot.tree.command(name='lobby', description='Show open Russian Roulette and Mafia lobbies in this server.')
 async def lobby_slash(interaction: discord.Interaction):
     await run_text_command_as_slash(interaction, 'lobby')
 
 
 @bot.tree.command(name='rr', description='Russian Roulette lobby and game commands.')
-@app_commands.describe(action='RR action', lobby_id='Lobby ID if needed')
+@app_commands.describe(action='Russian Roulette action', lobby_id='Lobby ID if needed')
 @app_commands.choices(action=[
     app_commands.Choice(name='status', value='status'),
     app_commands.Choice(name='create', value='create'),
@@ -2573,11 +1455,11 @@ async def on_message(message):
 @bot.event
 async def on_guild_join(guild):
     try:
-        bot.tree.copy_global_to(guild=guild)
+        bot.tree.clear_commands(guild=guild)
         await bot.tree.sync(guild=guild)
-        print(f"Synced slash commands for new guild {guild.id}")
+        print(f"Removed duplicate guild slash commands for new guild {guild.id}")
     except Exception as e:
-        print(f"Failed to sync commands for new guild {guild.id}: {e}")
+        print(f"Failed to remove guild slash command duplicates for new guild {guild.id}: {e}")
 
     owner = bot.get_user(OWNER_ID) or await bot.fetch_user(OWNER_ID)
     if owner:
@@ -2612,7 +1494,8 @@ async def owner_admin(ctx, cmd: str = None, *args):
         return
 
     if cmd == 'reload_stats':
-        stats = load_stats()
+        stats.clear()
+        stats.update(load_stats())
         return await ctx.send("✅ Stats reloaded.")
 
     if cmd == 'save_stats':
@@ -2687,20 +1570,7 @@ async def owner_admin(ctx, cmd: str = None, *args):
             return await ctx.send(f"Failed to send message: {exc}")
 
     if cmd == 'help':
-        return await ctx.send(
-            "Owner admin panel commands (DM-only):\n"
-            "- `,e help` - this message\n"
-            "- `,e force_cancel @user` - force-cancel active game.\n"
-            "- `,e echo <server_id> <channel_id> <message>` - send a message to a channel.\n"
-            "- `,e echo <server_id> <channel_id> <thread_id> <message>` - send a message to a thread.\n"
-            "- `,e reload_stats` / `,e save_stats` - stats file operations.\n"
-            "- `,e add_admin <user_id>` / `,e remove_admin <user_id>` - manage bot admins.\n"
-            "- `,e list_admins` - view current admin IDs and ++ markers.\n"
-            "- `,e status` - show active games/lobbies and bot uptime.\n"
-            "- `,e shutdown` - safely stop the bot.\n"
-            "- `,e broadcast <message>` - DM every user in stats DB.\n"
-            "- `,e cheats ...` - debug/fix utilities for lobbies/stats/games."
-        )
+        return await ctx.send(load_help_document("owner_admin.md"))
 
     if cmd == 'add_admin':
         if not args:
@@ -2742,7 +1612,7 @@ async def owner_admin(ctx, cmd: str = None, *args):
         games_active = len(active_mafia_games) + len([u for u in active_games if active_games[u]])
         no_updates = sum(1 for v in stats.values() if v.get('opt_out_dms'))
         return await ctx.send(
-            f"🟢 Status:\n- RR lobbies: {rr_count}\n- Mafia lobbies: {mafia_count}\n- Active Mafia games: {len(active_mafia_games)}\n- Active games total: {games_active}\n- No updates opted-out: {no_updates}"
+            f"🟢 Status:\n- Russian Roulette lobbies: {rr_count}\n- Mafia lobbies: {mafia_count}\n- Active Mafia games: {len(active_mafia_games)}\n- Active games total: {games_active}\n- No updates opted-out: {no_updates}"
         )
 
     if cmd == 'shutdown':
@@ -2780,7 +1650,7 @@ async def owner_admin(ctx, cmd: str = None, *args):
             return await ctx.send(
                 "Cheats available:\n"
                 "- `,e cheats reset_user <user_id>` - reset user stats and game state.\n"
-                "- `,e cheats clear_lobbies` - drop all RR/Mafia lobbies.\n"
+                "- `,e cheats clear_lobbies` - drop all Russian Roulette/Mafia lobbies.\n"
                 "- `,e cheats reload_all` - reload stats and lobbies from disk.\n"
                 "- `,e cheats wipe_games` - wipe active state maps (force reset)."
             )
@@ -2800,10 +1670,11 @@ async def owner_admin(ctx, cmd: str = None, *args):
             rr_lobbies.clear()
             mafia_lobbies.clear()
             save_lobbies_state()
-            return await ctx.send("✅ RR and Mafia lobbies cleared.")
+            return await ctx.send("✅ Russian Roulette and Mafia lobbies cleared.")
 
         if sub == 'reload_all':
-            stats = load_stats()
+            stats.clear()
+            stats.update(load_stats())
             load_lobbies_state()
             return await ctx.send("✅ Reloaded stats and lobby state from files.")
 
@@ -2819,6 +1690,58 @@ async def owner_admin(ctx, cmd: str = None, *args):
 
     return await ctx.send(f"Unknown owner command: {cmd}")
 
+
+duel_mode.register_commands(bot, {
+    'stats': stats,
+    'active_games': active_games,
+    'active_fighters': active_fighters,
+    'update_stats': update_stats,
+    'GAME_DUEL': GAME_DUEL,
+    'remove_users_from_game': remove_users_from_game,
+    'assign_users_to_game': assign_users_to_game,
+    'user_can_join_game': user_can_join_game,
+})
+rps_mode.register_commands(bot, {
+    'active_games': active_games,
+    'active_fighters': active_fighters,
+    'remove_users_from_game': remove_users_from_game,
+    'update_stats': update_stats,
+    'GAME_RPS': GAME_RPS,
+    'assign_users_to_game': assign_users_to_game,
+    'user_can_join_game': user_can_join_game,
+})
+russian_roulette_mode.register_commands(bot, {
+    'InteractionContext': InteractionContext,
+    'active_games': active_games,
+    'active_fighters': active_fighters,
+    'rr_lobbies': rr_lobbies,
+    'player_game': player_game,
+    'GAME_RR': GAME_RR,
+    'normalize_lobby_id': normalize_lobby_id,
+    'user_can_join_game': user_can_join_game,
+    'assign_users_to_game': assign_users_to_game,
+    'remove_users_from_game': remove_users_from_game,
+    'save_lobbies_state': save_lobbies_state,
+    'normalize_stats_player': normalize_stats_player,
+    'stats': stats,
+    'save_stats': save_stats,
+})
+mafia_mode.register_commands(bot, {
+    'player_game': player_game,
+    'active_fighters': active_fighters,
+    'active_mafia_games': active_mafia_games,
+    'active_games': active_games,
+    'mafia_lobbies': mafia_lobbies,
+    'GAME_MAFIA': GAME_MAFIA,
+    'normalize_lobby_id': normalize_lobby_id,
+    'user_can_join_game': user_can_join_game,
+    'assign_users_to_game': assign_users_to_game,
+    'remove_users_from_game': remove_users_from_game,
+    'save_lobbies_state': save_lobbies_state,
+    'stats': stats,
+    'normalize_stats_player': normalize_stats_player,
+    'save_stats': save_stats,
+})
 
 # Switched from bot.run('YOUR_TOKEN_HERE') to an .env solution
 bot.run(os.getenv("DISCORD_TOKEN"))

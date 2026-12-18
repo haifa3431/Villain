@@ -1,0 +1,12 @@
+Owner admin panel commands (DM-only):
+- `,e help` - this message
+- `,e force_cancel @user` - force-cancel active game.
+- `,e echo <server_id> <channel_id> <message>` - send a message to a channel.
+- `,e echo <server_id> <channel_id> <thread_id> <message>` - send a message to a thread.
+- `,e reload_stats` / `,e save_stats` - stats file operations.
+- `,e add_admin <user_id>` / `,e remove_admin <user_id>` - manage bot admins.
+- `,e list_admins` - view current admin IDs and ++ markers.
+- `,e status` - show active games/lobbies and bot uptime.
+- `,e shutdown` - safely stop the bot.
+- `,e broadcast <message>` - DM every user in stats DB.
+- `,e cheats ...` - debug/fix utilities for lobbies/stats/games.
