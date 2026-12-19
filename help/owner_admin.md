@@ -1,5 +1,6 @@
 Owner admin panel commands (DM-only):
 - `,e help` - this message
+- `,e ai true|false|status` - enable or disable Gifsk's server AI replies.
 - `,e force_cancel @user` - force-cancel active game.
 - `,e echo <server_id> <channel_id> <message>` - send a message to a channel.
 - `,e echo <server_id> <channel_id> <thread_id> <message>` - send a message to a thread.

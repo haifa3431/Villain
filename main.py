@@ -2,8 +2,12 @@ import asyncio
 import json
 import os
 import random
+import re
+import time
 import traceback
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 import discord
 from discord import app_commands
@@ -38,7 +42,11 @@ slash_commands_synced = False
 
 STATS_FILE = "stats.json"
 ADMINS_FILE = "admins.json"
+AI_SETTINGS_FILE = "ai_settings.json"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 ADMIN_IDS = set()
+AI_ENABLED = False
+AI_USER_COOLDOWNS = {}
 
 active_fighters = {}  # Tracks {user_id: DuelView_Instance} for force-canceling
 pending_cancellations = {}  # {match_key: task} for pending owner decisions
@@ -124,6 +132,70 @@ def load_admins():
 def save_admins():
     with open(ADMINS_FILE, "w") as f:
         json.dump(sorted(list(ADMIN_IDS)), f, indent=4)
+
+
+def load_ai_enabled():
+    if not os.path.exists(AI_SETTINGS_FILE):
+        return False
+    try:
+        with open(AI_SETTINGS_FILE, "r", encoding="utf-8") as f:
+            settings = json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"Failed to load AI settings; AI remains disabled: {exc}")
+        return False
+    return settings.get("enabled") is True if isinstance(settings, dict) else False
+
+
+def save_ai_enabled(enabled):
+    with open(AI_SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump({"enabled": enabled}, f, indent=4)
+
+
+def generate_gemini_reply(prompt):
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is not configured.")
+
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{GEMINI_MODEL}:generateContent"
+    )
+    payload = {
+        "system_instruction": {
+            "parts": [{
+                "text": (
+                    "You are Gifsk, a friendly and concise chatbot in a Discord server. "
+                    "Answer the user directly and helpfully. Use plain text, keep responses "
+                    "short, and do not claim to perform actions in Discord."
+                )
+            }]
+        },
+        "contents": [{"parts": [{"text": prompt[:2000]}]}],
+        "generationConfig": {"maxOutputTokens": 256, "temperature": 0.7},
+    }
+    request = Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=15) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        details = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Gemini API returned HTTP {exc.code}: {details[:500]}") from exc
+    except URLError as exc:
+        raise RuntimeError(f"Gemini API request failed: {exc.reason}") from exc
+
+    candidates = result.get("candidates", [])
+    if not candidates:
+        raise RuntimeError("Gemini API returned no response candidates.")
+    parts = candidates[0].get("content", {}).get("parts", [])
+    reply = "".join(part.get("text", "") for part in parts).strip()
+    if not reply:
+        raise RuntimeError("Gemini API returned an empty response.")
+    return reply
 
 
 def is_admin(user_id):
@@ -271,6 +343,7 @@ stats = load_stats()
 ADMIN_IDS = load_admins()
 ADMIN_IDS.add(OWNER_ID)
 save_admins()
+AI_ENABLED = load_ai_enabled()
 
 
 class BaseGame:
@@ -1449,8 +1522,48 @@ async def on_message(message):
             await message.channel.send(embed=build_help_embed())
             return
 
-    await bot.process_commands(message)
+    context = await bot.get_context(message)
+    if context.valid:
+        await bot.invoke(context)
+        return
 
+    if message.guild is not None and AI_ENABLED and bot.user is not None:
+        replied_to_bot = (
+            message.reference is not None
+            and isinstance(message.reference.resolved, discord.Message)
+            and message.reference.resolved.author.id == bot.user.id
+        )
+        mentioned_by_name = re.search(r"\bgifsk\b", content, re.IGNORECASE) is not None
+        if bot.user in message.mentions or replied_to_bot or mentioned_by_name:
+            now = time.monotonic()
+            last_response = AI_USER_COOLDOWNS.get(message.author.id, 0)
+            if now - last_response >= 5:
+                AI_USER_COOLDOWNS[message.author.id] = now
+                prompt = re.sub(r"<@!?\d+>", "", content).strip()
+                if replied_to_bot and message.reference.resolved.content:
+                    prompt = (
+                        f"Your previous reply was: {message.reference.resolved.content[:500]}\n"
+                        f"The user says: {prompt}"
+                    )
+                if not prompt:
+                    prompt = "Say hello briefly."
+
+                try:
+                    async with message.channel.typing():
+                        reply = await asyncio.to_thread(generate_gemini_reply, prompt)
+                    await message.reply(
+                        reply[:1900],
+                        mention_author=False,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
+                except (RuntimeError, ValueError, TimeoutError) as exc:
+                    await send_bot_log(f"AI response failed: {exc}")
+                    await message.reply(
+                        "Sorry, I couldn't reach the AI right now. Please try again later.",
+                        mention_author=False,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
+                return
 
 @bot.event
 async def on_guild_join(guild):
@@ -1471,7 +1584,7 @@ async def on_guild_join(guild):
 
 @bot.command(name='e')
 async def owner_admin(ctx, cmd: str = None, *args):
-    global stats
+    global stats, AI_ENABLED
     if ctx.author.id != OWNER_ID and ctx.author.id not in ADMIN_IDS:
         return await ctx.send("🚫 Only the bot owner or bot admins can use ,e commands.")
 
@@ -1479,9 +1592,25 @@ async def owner_admin(ctx, cmd: str = None, *args):
         return await ctx.send("🚫 Admin panel commands are allowed in DMs only.")
 
     if not cmd:
-        return await ctx.send("Usage: `,e <command> [args...]`. Available: help, force_cancel, reload_stats, save_stats, ping, add_admin, remove_admin, list_admins, echo.")
+        return await ctx.send("Usage: `,e <command> [args...]`. Available: help, ai, force_cancel, reload_stats, save_stats, ping, add_admin, remove_admin, list_admins, echo.")
 
     cmd = cmd.lower()
+
+    if cmd == 'ai':
+        if not args or args[0].lower() == 'status':
+            state = "enabled" if AI_ENABLED else "disabled"
+            key_state = "configured" if os.getenv("GEMINI_API_KEY") else "missing"
+            return await ctx.send(f"🤖 AI is **{state}**. Gemini API key: **{key_state}**.")
+        choice = args[0].lower()
+        if choice not in {'true', 'false', 'on', 'off', 'enable', 'disable'}:
+            return await ctx.send("Usage: `,e ai true|false|status`.")
+        enable = choice in {'true', 'on', 'enable'}
+        if enable and not os.getenv("GEMINI_API_KEY"):
+            return await ctx.send("Set `GEMINI_API_KEY` in the bot's `.env` file before enabling AI.")
+        AI_ENABLED = enable
+        save_ai_enabled(AI_ENABLED)
+        state = "enabled" if AI_ENABLED else "disabled"
+        return await ctx.send(f"✅ Server AI is now **{state}**.")
 
     if cmd == 'force_cancel':
         if not args:
