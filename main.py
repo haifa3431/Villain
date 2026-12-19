@@ -1408,8 +1408,8 @@ async def on_message(message):
     low = content.lower()
 
     if message.channel.type == discord.ChannelType.private:
-        if 'gifsk' in low:
-            await message.channel.send("I am Gifsk, not a monster.")
+        if low in {'gifsk', 'villain'}:
+            await message.channel.send("I am Villain, not a monster.")
             return
 
         if low in ['no more updates', 'no more update', 'stop updates', 'unsubscribe']:
@@ -1621,7 +1621,7 @@ async def owner_admin(ctx, cmd: str = None, *args):
         return
 
     if cmd == 'broadcast':
-        parts = ctx.message.content.split(' ', 2)
+        parts = ctx.message.content.split(maxsplit=2)
         if len(parts) < 3:
             return await ctx.send("Usage: `,e broadcast <message>`.")
         text = parts[2]
