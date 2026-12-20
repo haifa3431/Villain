@@ -7,10 +7,12 @@ from unittest.mock import patch
 
 from ai_knowledge import (
     _host_is_allowed,
+    _relevant_wikipedia_excerpt,
     _search_tavily,
     add_external_knowledge,
     extract_lookup_query,
     load_allowed_domains,
+    needs_reply_context,
     should_lookup,
 )
 
@@ -23,6 +25,12 @@ class AIKnowledgeTests(unittest.TestCase):
             should_lookup(
                 "What does docs.example.com say about Python?",
                 ["docs.example.com"],
+            )
+        )
+        self.assertTrue(
+            should_lookup(
+                "Anyway it was Argentina, can you use your search skill to check it",
+                [],
             )
         )
         self.assertFalse(should_lookup("gifsk supremacy", []))
@@ -94,6 +102,24 @@ class AIKnowledgeTests(unittest.TestCase):
     def test_host_allowlist_rejects_unselected_domains(self):
         self.assertFalse(_host_is_allowed("https://other.example/guide", ["example.com"]))
 
+    def test_world_cup_final_excerpt_omits_unrelated_later_result(self):
+        relevant = (
+            "In 2022, Argentina won their third World Cup after a penalty shoot-out "
+            "against France following a 3-3 draw in the final."
+        )
+        extract = (
+            relevant
+            + " Argentina was also runner-up in the 2026 World Cup final."
+        )
+
+        self.assertEqual(
+            _relevant_wikipedia_excerpt(
+                extract,
+                "France won the World Cup Argentina final",
+            ),
+            relevant,
+        )
+
     def test_tavily_rejection_is_reported_as_lookup_failure(self):
         class AcceptedForProcessingResponse:
             status = 202
@@ -139,6 +165,25 @@ class AIKnowledgeTests(unittest.TestCase):
         )
         self.assertEqual(query, "Who won the Super Bowl this year?")
 
+    def test_explicit_referential_lookup_includes_only_its_reply_thread(self):
+        prompt = (
+            "Reply-thread context:\n"
+            "Gifsk: France won the World Cup.\n"
+            "User: who's gonna tell him?\n"
+            "New message to answer: Anyway it was Argentina, can you use your "
+            "search skill to check it"
+        )
+        query = extract_lookup_query(prompt)
+        self.assertTrue(needs_reply_context("use your search skill to check it"))
+        self.assertEqual(query, "France won the World Cup. Argentina final")
+        self.assertNotIn("kindergarten", query)
+        self.assertTrue(
+            should_lookup(
+                "Anyway it was Argentina, can you use your search skill to check it",
+                [],
+            )
+        )
+
     def test_adds_sources_only_for_relevant_queries(self):
         payload = {
             "messages": [
@@ -172,6 +217,25 @@ class AIKnowledgeTests(unittest.TestCase):
             with patch("ai_knowledge.lookup_sources") as lookup:
                 self.assertEqual(add_external_knowledge(original), original)
         lookup.assert_not_called()
+
+        thread_prompt = (
+            "Reply-thread context:\n"
+            "Gifsk: France won the World Cup.\n"
+            "User: who's gonna tell him?\n"
+            "Gifsk: A baby's first day at kindergarten.\n"
+            "New message to answer: Anyway it was Argentina, can you use your "
+            "search skill to check it"
+        )
+        thread_payload = {
+            "messages": [
+                {"role": "system", "content": "You are Gifsk."},
+                {"role": "user", "content": thread_prompt},
+            ]
+        }
+        with patch("ai_knowledge.load_allowed_domains", return_value=[]):
+            with patch("ai_knowledge.lookup_sources", return_value=(sources, [])) as lookup:
+                add_external_knowledge(json.dumps(thread_payload).encode("utf-8"))
+        lookup.assert_called_once_with("France won the World Cup. Argentina final", [])
 
 
 if __name__ == "__main__":
