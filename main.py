@@ -43,7 +43,8 @@ slash_commands_synced = False
 STATS_FILE = "stats.json"
 ADMINS_FILE = "admins.json"
 AI_SETTINGS_FILE = "ai_settings.json"
-GEMINI_MODEL = "gemini-3.5-flash-lite"
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+OLLAMA_MODEL = "qwen3:8b"
 ADMIN_IDS = set()
 AI_ENABLED = False
 AI_USER_COOLDOWNS = {}
@@ -151,50 +152,64 @@ def save_ai_enabled(enabled):
         json.dump({"enabled": enabled}, f, indent=4)
 
 
-def generate_gemini_reply(prompt):
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
-        raise RuntimeError("GEMINI_API_KEY is not configured.")
+def check_ollama_ready():
+    request = Request(f"{OLLAMA_BASE_URL}/api/tags")
+    try:
+        with urlopen(request, timeout=5) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        raise RuntimeError(f"Ollama returned HTTP {exc.code}.") from exc
+    except URLError as exc:
+        raise RuntimeError(f"Could not reach Ollama at {OLLAMA_BASE_URL}: {exc.reason}") from exc
 
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{GEMINI_MODEL}:generateContent"
-    )
+    models = result.get("models", []) if isinstance(result, dict) else []
+    if not any(model.get("name") == OLLAMA_MODEL for model in models if isinstance(model, dict)):
+        raise RuntimeError(f"Ollama model '{OLLAMA_MODEL}' is not installed. Run `ollama pull {OLLAMA_MODEL}`.")
+
+
+def generate_ai_reply(prompt):
     payload = {
-        "system_instruction": {
-            "parts": [{
-                "text": (
+        "model": OLLAMA_MODEL,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
                     "You are Gifsk, a friendly and concise chatbot in a Discord server. "
                     "Answer the user directly and helpfully. Use plain text, keep responses "
                     "short, and do not claim to perform actions in Discord."
-                )
-            }]
-        },
-        "contents": [{"parts": [{"text": prompt[:2000]}]}],
-        "generationConfig": {"maxOutputTokens": 256, "temperature": 0.7},
+                ),
+            },
+            {"role": "user", "content": prompt[:2000]},
+        ],
+        "think": False,
+        "stream": False,
+        "keep_alive": "10m",
+        "options": {"num_predict": 180, "temperature": 0.7},
     }
     request = Request(
-        url,
+        f"{OLLAMA_BASE_URL}/api/chat",
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+        headers={"Content-Type": "application/json"},
         method="POST",
     )
     try:
-        with urlopen(request, timeout=15) as response:
+        with urlopen(request, timeout=120) as response:
             result = json.loads(response.read().decode("utf-8"))
     except HTTPError as exc:
         details = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Gemini API returned HTTP {exc.code}: {details[:500]}") from exc
+        raise RuntimeError(f"Ollama returned HTTP {exc.code}: {details[:500]}") from exc
     except URLError as exc:
-        raise RuntimeError(f"Gemini API request failed: {exc.reason}") from exc
+        raise RuntimeError(f"Ollama request failed: {exc.reason}") from exc
 
-    candidates = result.get("candidates", [])
-    if not candidates:
-        raise RuntimeError("Gemini API returned no response candidates.")
-    parts = candidates[0].get("content", {}).get("parts", [])
-    reply = "".join(part.get("text", "") for part in parts).strip()
+    if not isinstance(result, dict):
+        raise RuntimeError("Ollama returned an invalid response.")
+    message = result.get("message", {})
+    if not isinstance(message, dict):
+        raise RuntimeError("Ollama returned an invalid response message.")
+    content = message.get("content", "")
+    reply = content.strip() if isinstance(content, str) else ""
     if not reply:
-        raise RuntimeError("Gemini API returned an empty response.")
+        raise RuntimeError("Ollama returned an empty response.")
     return reply
 
 
@@ -1550,7 +1565,7 @@ async def on_message(message):
 
                 try:
                     async with message.channel.typing():
-                        reply = await asyncio.to_thread(generate_gemini_reply, prompt)
+                        reply = await asyncio.to_thread(generate_ai_reply, prompt)
                     await message.reply(
                         reply[:1900],
                         mention_author=False,
@@ -1599,14 +1614,16 @@ async def owner_admin(ctx, cmd: str = None, *args):
     if cmd == 'ai':
         if not args or args[0].lower() == 'status':
             state = "enabled" if AI_ENABLED else "disabled"
-            key_state = "configured" if os.getenv("GEMINI_API_KEY") else "missing"
-            return await ctx.send(f"🤖 AI is **{state}**. Gemini API key: **{key_state}**.")
+            return await ctx.send(f"🤖 Local AI is **{state}** using `{OLLAMA_MODEL}`.")
         choice = args[0].lower()
         if choice not in {'true', 'false', 'on', 'off', 'enable', 'disable'}:
             return await ctx.send("Usage: `,e ai true|false|status`.")
         enable = choice in {'true', 'on', 'enable'}
-        if enable and not os.getenv("GEMINI_API_KEY"):
-            return await ctx.send("Set `GEMINI_API_KEY` in the bot's `.env` file before enabling AI.")
+        if enable:
+            try:
+                await asyncio.to_thread(check_ollama_ready)
+            except RuntimeError as exc:
+                return await ctx.send(f"🚫 {exc}")
         AI_ENABLED = enable
         save_ai_enabled(AI_ENABLED)
         state = "enabled" if AI_ENABLED else "disabled"
