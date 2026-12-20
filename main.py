@@ -46,7 +46,7 @@ AI_SETTINGS_FILE = "ai_settings.json"
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = "qwen3:8b"
 ADMIN_IDS = set()
-AI_ENABLED = False
+AI_ENABLED_GUILDS = set()
 AI_USER_COOLDOWNS = {}
 
 active_fighters = {}  # Tracks {user_id: DuelView_Instance} for force-canceling
@@ -135,21 +135,58 @@ def save_admins():
         json.dump(sorted(list(ADMIN_IDS)), f, indent=4)
 
 
-def load_ai_enabled():
+def load_ai_enabled_guilds():
     if not os.path.exists(AI_SETTINGS_FILE):
-        return False
+        return set()
     try:
         with open(AI_SETTINGS_FILE, "r", encoding="utf-8") as f:
             settings = json.load(f)
     except (OSError, json.JSONDecodeError) as exc:
         print(f"Failed to load AI settings; AI remains disabled: {exc}")
-        return False
-    return settings.get("enabled") is True if isinstance(settings, dict) else False
+        return set()
+
+    if not isinstance(settings, dict):
+        print("Invalid AI settings; AI remains disabled.")
+        return set()
+    if "enabled_guilds" not in settings:
+        if settings.get("enabled") is True:
+            print("Legacy global AI setting found; AI remains disabled until enabled per server.")
+        return set()
+
+    enabled_guilds = settings["enabled_guilds"]
+    if not isinstance(enabled_guilds, list):
+        print("Invalid AI settings; AI remains disabled.")
+        return set()
+    try:
+        return {int(guild_id) for guild_id in enabled_guilds}
+    except (TypeError, ValueError):
+        print("Invalid AI server IDs in settings; AI remains disabled.")
+        return set()
 
 
-def save_ai_enabled(enabled):
+def save_ai_enabled_guilds():
     with open(AI_SETTINGS_FILE, "w", encoding="utf-8") as f:
-        json.dump({"enabled": enabled}, f, indent=4)
+        json.dump({"enabled_guilds": sorted(AI_ENABLED_GUILDS)}, f, indent=4)
+
+
+def unload_ollama_model():
+    request = Request(
+        f"{OLLAMA_BASE_URL}/api/generate",
+        data=json.dumps({"model": OLLAMA_MODEL, "prompt": "", "keep_alive": 0}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=15) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        details = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Ollama returned HTTP {exc.code}: {details[:500]}") from exc
+    except URLError as exc:
+        raise RuntimeError(f"Could not reach Ollama at {OLLAMA_BASE_URL}: {exc.reason}") from exc
+
+    if not isinstance(result, dict) or result.get("done") is not True:
+        raise RuntimeError("Ollama did not confirm that the model was unloaded.")
 
 
 def check_ollama_ready():
@@ -358,7 +395,7 @@ stats = load_stats()
 ADMIN_IDS = load_admins()
 ADMIN_IDS.add(OWNER_ID)
 save_admins()
-AI_ENABLED = load_ai_enabled()
+AI_ENABLED_GUILDS = load_ai_enabled_guilds()
 
 
 class BaseGame:
@@ -1542,7 +1579,7 @@ async def on_message(message):
         await bot.invoke(context)
         return
 
-    if message.guild is not None and AI_ENABLED and bot.user is not None:
+    if message.guild is not None and message.guild.id in AI_ENABLED_GUILDS and bot.user is not None:
         replied_to_bot = (
             message.reference is not None
             and isinstance(message.reference.resolved, discord.Message)
@@ -1599,7 +1636,7 @@ async def on_guild_join(guild):
 
 @bot.command(name='e')
 async def owner_admin(ctx, cmd: str = None, *args):
-    global stats, AI_ENABLED
+    global stats
     if ctx.author.id != OWNER_ID and ctx.author.id not in ADMIN_IDS:
         return await ctx.send("🚫 Only the bot owner or bot admins can use ,e commands.")
 
@@ -1612,22 +1649,68 @@ async def owner_admin(ctx, cmd: str = None, *args):
     cmd = cmd.lower()
 
     if cmd == 'ai':
-        if not args or args[0].lower() == 'status':
-            state = "enabled" if AI_ENABLED else "disabled"
-            return await ctx.send(f"🤖 Local AI is **{state}** using `{OLLAMA_MODEL}`.")
-        choice = args[0].lower()
+        if args and args[0].lower() == 'stop':
+            AI_ENABLED_GUILDS.clear()
+            save_ai_enabled_guilds()
+            try:
+                await asyncio.to_thread(unload_ollama_model)
+            except RuntimeError as exc:
+                return await ctx.send(
+                    f"🛑 AI is disabled in all servers, but Ollama could not confirm the model was unloaded: {exc}"
+                )
+            return await ctx.send(
+                f"🛑 AI is disabled in all servers and `{OLLAMA_MODEL}` has been unloaded. Ollama is still running."
+            )
+
+        if not args or args[0].lower() in {'list', 'status'}:
+            if not bot.guilds:
+                return await ctx.send("Gifsk is not currently in any servers.")
+            lines = [
+                f"{guild.name} ({guild.id}): "
+                f"{'enabled' if guild.id in AI_ENABLED_GUILDS else 'disabled'}"
+                for guild in bot.guilds
+            ]
+            chunks = []
+            chunk = "🤖 AI status by server:\n"
+            for line in lines:
+                if len(chunk) + len(line) + 1 > 1900:
+                    chunks.append(chunk)
+                    chunk = ""
+                chunk += line + "\n"
+            chunks.append(chunk)
+            for chunk in chunks:
+                await ctx.send(chunk)
+            return
+
+        if len(args) != 2:
+            return await ctx.send("Usage: `,e ai <server_id> on|off|status`, `,e ai list`, or `,e ai stop`.")
+        try:
+            guild_id = int(args[0])
+        except ValueError:
+            return await ctx.send("Server ID must be a number. Use `,e ai list` to see server IDs.")
+        guild = bot.get_guild(guild_id)
+        if guild is None:
+            return await ctx.send("Gifsk is not in that server. Use `,e ai list` to see joined servers.")
+
+        choice = args[1].lower()
+        if choice == 'status':
+            state = "enabled" if guild_id in AI_ENABLED_GUILDS else "disabled"
+            return await ctx.send(f"🤖 AI for **{guild.name}** (`{guild_id}`) is **{state}**.")
         if choice not in {'true', 'false', 'on', 'off', 'enable', 'disable'}:
-            return await ctx.send("Usage: `,e ai true|false|status`.")
+            return await ctx.send("Usage: `,e ai <server_id> on|off|status`, `,e ai list`, or `,e ai stop`.")
+
         enable = choice in {'true', 'on', 'enable'}
         if enable:
             try:
                 await asyncio.to_thread(check_ollama_ready)
             except RuntimeError as exc:
                 return await ctx.send(f"🚫 {exc}")
-        AI_ENABLED = enable
-        save_ai_enabled(AI_ENABLED)
-        state = "enabled" if AI_ENABLED else "disabled"
-        return await ctx.send(f"✅ Server AI is now **{state}**.")
+            AI_ENABLED_GUILDS.add(guild_id)
+        else:
+            AI_ENABLED_GUILDS.discard(guild_id)
+        save_ai_enabled_guilds()
+        state = "enabled" if enable else "disabled"
+        return await ctx.send(f"✅ AI for **{guild.name}** (`{guild_id}`) is now **{state}**.")
 
     if cmd == 'force_cancel':
         if not args:

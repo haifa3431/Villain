@@ -1,6 +1,8 @@
 Owner admin panel commands (DM-only):
 - `,e help` - this message
-- `,e ai true|false|status` - enable or disable Gifsk's server AI replies.
+- `,e ai list` - list servers and whether AI replies are enabled.
+- `,e ai <server_id> on|off|status` - manage AI replies for one server (off by default).
+- `,e ai stop` - disable AI in every server and unload the local model; Ollama stays running.
 - `,e force_cancel @user` - force-cancel active game.
 - `,e echo <server_id> <channel_id> <message>` - send a message to a channel.
 - `,e echo <server_id> <channel_id> <thread_id> <message>` - send a message to a thread.
