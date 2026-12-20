@@ -46,7 +46,7 @@ STATS_FILE = "stats.json"
 ADMINS_FILE = "admins.json"
 AI_SETTINGS_FILE = "ai_settings.json"
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
-OLLAMA_MODEL = "qwen2.5vl:3b"
+OLLAMA_MODEL = "qwen2.5:7b"
 OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY")
 OLLAMA_ACCESS_CLIENT_ID = os.getenv("OLLAMA_ACCESS_CLIENT_ID")
 OLLAMA_ACCESS_CLIENT_SECRET = os.getenv("OLLAMA_ACCESS_CLIENT_SECRET")
@@ -245,7 +245,7 @@ def generate_ai_reply(prompt):
         ],
         "stream": False,
         "keep_alive": "10m",
-        "options": {"num_predict": 96, "temperature": 0.7},
+        "options": {"num_predict": 96, "temperature": 0.4},
     }
     request = Request(
         f"{OLLAMA_BASE_URL}/api/chat",
