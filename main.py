@@ -45,7 +45,7 @@ STATS_FILE = "stats.json"
 ADMINS_FILE = "admins.json"
 AI_SETTINGS_FILE = "ai_settings.json"
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
-OLLAMA_MODEL = "qwen3:8b"
+OLLAMA_MODEL = "qwen3:4b"
 OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY")
 OLLAMA_ACCESS_CLIENT_ID = os.getenv("OLLAMA_ACCESS_CLIENT_ID")
 OLLAMA_ACCESS_CLIENT_SECRET = os.getenv("OLLAMA_ACCESS_CLIENT_SECRET")
@@ -238,7 +238,7 @@ def generate_ai_reply(prompt):
         "think": False,
         "stream": False,
         "keep_alive": "10m",
-        "options": {"num_predict": 180, "temperature": 0.7},
+        "options": {"num_predict": 96, "temperature": 0.7},
     }
     request = Request(
         f"{OLLAMA_BASE_URL}/api/chat",
@@ -1637,6 +1637,7 @@ async def on_message(message):
                         allowed_mentions=discord.AllowedMentions.none(),
                     )
             except (RuntimeError, ValueError, TimeoutError) as exc:
+                print(f"AI response failed: {exc}")
                 await send_bot_log(f"AI response failed: {exc}")
                 if is_bot_message:
                     await message.channel.send(

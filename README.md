@@ -20,7 +20,7 @@ The bot also supports prefix commands using `,` (for example, `,help` and `,rr c
 - Add `DISCORD_TOKEN` to `.env`.
 - Invite the bot with both the `bot` and `applications.commands` scopes.
 - Enable the **Message Content Intent** for the bot in the Discord Developer Portal for prefix commands. Slash commands do not depend on this intent.
-- For local AI replies, install and run [Ollama](https://ollama.com/download), then pull `qwen3:8b` with `ollama pull qwen3:8b`. The bot and Ollama must run on the same machine by default. To allow Ollama to select the integrated GPU on Windows, set the user environment variable `OLLAMA_IGPU_ENABLE=1` and restart Ollama.
+- For local AI replies, install and run [Ollama](https://ollama.com/download), then pull `qwen3:4b` with `ollama pull qwen3:4b`. The bot and Ollama must run on the same machine by default. To allow Ollama to select the integrated GPU on Windows, set the user environment variable `OLLAMA_IGPU_ENABLE=1` and restart Ollama.
 - To keep Gifsk on Wispbyte while Ollama runs on your Windows PC without owning a domain, use a [Cloudflare Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) with the authenticated proxy. In PowerShell, from the project folder, generate a secret and start the proxy:
   ```powershell
   $secret = python -c "import secrets; print(secrets.token_urlsafe(32))"
