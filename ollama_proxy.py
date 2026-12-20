@@ -7,6 +7,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from ai_knowledge import add_external_knowledge
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -106,6 +107,7 @@ class OllamaProxyHandler(BaseHTTPRequestHandler):
             if path == "/api/chat":
                 try:
                     body = add_local_personality(body)
+                    body = add_external_knowledge(body)
                 except OSError as exc:
                     self.log_error("Could not read local personality file: %s", exc)
                     self._send_json(500, {"error": "Could not read local personality file."})
