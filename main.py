@@ -45,6 +45,9 @@ ADMINS_FILE = "admins.json"
 AI_SETTINGS_FILE = "ai_settings.json"
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = "qwen3:8b"
+OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY")
+OLLAMA_ACCESS_CLIENT_ID = os.getenv("OLLAMA_ACCESS_CLIENT_ID")
+OLLAMA_ACCESS_CLIENT_SECRET = os.getenv("OLLAMA_ACCESS_CLIENT_SECRET")
 ADMIN_IDS = set()
 AI_ENABLED_GUILDS = set()
 AI_USER_COOLDOWNS = {}
@@ -169,11 +172,24 @@ def save_ai_enabled_guilds():
         json.dump({"enabled_guilds": sorted(AI_ENABLED_GUILDS)}, f, indent=4)
 
 
+def ollama_request_headers():
+    if bool(OLLAMA_ACCESS_CLIENT_ID) != bool(OLLAMA_ACCESS_CLIENT_SECRET):
+        raise RuntimeError("Both OLLAMA_ACCESS_CLIENT_ID and OLLAMA_ACCESS_CLIENT_SECRET must be set.")
+
+    headers = {"Content-Type": "application/json"}
+    if OLLAMA_API_KEY:
+        headers["Authorization"] = f"Bearer {OLLAMA_API_KEY}"
+    if OLLAMA_ACCESS_CLIENT_ID and OLLAMA_ACCESS_CLIENT_SECRET:
+        headers["CF-Access-Client-Id"] = OLLAMA_ACCESS_CLIENT_ID
+        headers["CF-Access-Client-Secret"] = OLLAMA_ACCESS_CLIENT_SECRET
+    return headers
+
+
 def unload_ollama_model():
     request = Request(
         f"{OLLAMA_BASE_URL}/api/generate",
         data=json.dumps({"model": OLLAMA_MODEL, "prompt": "", "keep_alive": 0}).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers=ollama_request_headers(),
         method="POST",
     )
     try:
@@ -190,7 +206,7 @@ def unload_ollama_model():
 
 
 def check_ollama_ready():
-    request = Request(f"{OLLAMA_BASE_URL}/api/tags")
+    request = Request(f"{OLLAMA_BASE_URL}/api/tags", headers=ollama_request_headers())
     try:
         with urlopen(request, timeout=5) as response:
             result = json.loads(response.read().decode("utf-8"))
@@ -226,7 +242,7 @@ def generate_ai_reply(prompt):
     request = Request(
         f"{OLLAMA_BASE_URL}/api/chat",
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers=ollama_request_headers(),
         method="POST",
     )
     try:
