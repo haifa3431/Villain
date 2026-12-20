@@ -23,6 +23,10 @@ class AIMentionGateTests(unittest.TestCase):
         message = self.make_message(is_bot=True, mentions=[self.gifsk])
         self.assertTrue(is_ai_target_message(message, self.gifsk))
 
+    def test_other_bot_raw_mention_triggers_without_parsed_mentions(self):
+        message = self.make_message(is_bot=True, content="<@100> hello")
+        self.assertTrue(is_ai_target_message(message, self.gifsk))
+
     def test_other_bot_reply_to_gifsk_triggers_ai(self):
         referenced_message = Mock(spec=discord.Message)
         referenced_message.author = SimpleNamespace(id=self.gifsk.id)
