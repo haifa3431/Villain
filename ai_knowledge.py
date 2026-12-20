@@ -1,10 +1,10 @@
 import ipaddress
 import json
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlencode, urljoin, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 
@@ -15,6 +15,7 @@ MAX_RESPONSE_BYTES = 512 * 1024
 MAX_CONTEXT_CHARS = 6000
 REQUEST_TIMEOUT = 4
 USER_AGENT = "GifskDiscordBot/1.0 (local knowledge lookup)"
+TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 
 _DOMAIN_PATTERN = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -99,76 +100,15 @@ def should_lookup(query, allowed_domains):
     return "wikipedia" in lower_text or any(domain in lower_text for domain in allowed_domains)
 
 
-class DuckDuckGoResultsParser(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.results = []
-        self._current = None
-        self._capture = None
-        self._capture_tag = None
-
-    def handle_starttag(self, tag, attrs):
-        attributes = dict(attrs)
-        classes = set(attributes.get("class", "").split())
-        if tag == "a" and "result__a" in classes:
-            self._finish_result()
-            self._current = {
-                "title": "",
-                "url": _unwrap_duckduckgo_url(attributes.get("href", "")),
-                "snippet": "",
-            }
-            self._capture = "title"
-            self._capture_tag = tag
-        elif self._current is not None and "result__snippet" in classes:
-            self._capture = "snippet"
-            self._capture_tag = tag
-
-    def handle_data(self, data):
-        if self._current is not None and self._capture is not None:
-            self._current[self._capture] += data
-
-    def handle_endtag(self, tag):
-        if tag == self._capture_tag:
-            self._capture = None
-            self._capture_tag = None
-
-    def close(self):
-        super().close()
-        self._finish_result()
-
-    def _finish_result(self):
-        if self._current is not None and self._current["url"] and self._current["title"].strip():
-            self.results.append(
-                {
-                    "title": " ".join(self._current["title"].split()),
-                    "url": self._current["url"],
-                    "snippet": " ".join(self._current["snippet"].split()),
-                }
-            )
-        self._current = None
-        self._capture = None
-        self._capture_tag = None
-
-
-def _unwrap_duckduckgo_url(url):
-    if not url:
-        return ""
-    absolute_url = urljoin("https://duckduckgo.com", url)
-    parsed = urlsplit(absolute_url)
-    if parsed.hostname == "duckduckgo.com" and parsed.path.startswith("/l/"):
-        return parse_qs(parsed.query).get("uddg", [""])[0]
-    return absolute_url
-
-
 def _host_is_allowed(url, allowed_domains):
-    parsed = urlsplit(url)
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.hostname
-        or parsed.username
-        or parsed.password
-        or parsed.port not in {None, 80, 443}
-    ):
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    if parsed.username or parsed.password or port not in {None, 80, 443}:
         return False
     host = parsed.hostname.lower().rstrip(".")
     return any(host == domain or host.endswith("." + domain) for domain in allowed_domains)
@@ -218,46 +158,76 @@ def _search_wikipedia(query):
     return sources
 
 
-def _search_website(query, domain):
-    search_query = urlencode({"q": f"site:{domain} {query}"})
-    request = Request(
-        f"https://html.duckduckgo.com/html/?{search_query}",
-        headers={"User-Agent": USER_AGENT, "Accept": "text/html"},
-    )
+def _search_tavily(query, allowed_domains):
+    request_body = json.dumps(
+        {
+            "query": query,
+            "search_depth": "fast",
+            "max_results": 3,
+            "chunks_per_source": 1,
+            "include_domains": allowed_domains,
+            "include_domains_mode": "restrict",
+            "include_answer": False,
+            "include_raw_content": False,
+        }
+    ).encode("utf-8")
+    headers = {"User-Agent": USER_AGENT, "Content-Type": "application/json"}
+    api_key = os.getenv("TAVILY_API_KEY", "").strip()
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    else:
+        headers["X-Tavily-Access-Mode"] = "keyless"
+    request = Request(TAVILY_SEARCH_URL, data=request_body, headers=headers, method="POST")
     with urlopen(request, timeout=REQUEST_TIMEOUT) as response:
         if response.status != 200:
-            raise OSError(f"DuckDuckGo returned HTTP {response.status}.")
+            raise OSError(f"Tavily returned HTTP {response.status}.")
         body = response.read(MAX_RESPONSE_BYTES + 1)
     if len(body) > MAX_RESPONSE_BYTES:
-        raise ValueError("DuckDuckGo returned an oversized response.")
-
-    parser = DuckDuckGoResultsParser()
-    parser.feed(body.decode("utf-8", errors="replace"))
-    parser.close()
+        raise ValueError("Tavily returned an oversized response.")
+    data = json.loads(body.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Tavily returned an invalid response.")
+    if data.get("error"):
+        raise ValueError(f"Tavily search failed: {str(data['error'])[:200]}")
+    results = data.get("results")
+    if not isinstance(results, list):
+        raise ValueError("Tavily returned an invalid results list.")
 
     sources = []
-    for result in parser.results:
-        if not _host_is_allowed(result["url"], [domain]):
+    for result in results:
+        if not isinstance(result, dict):
             continue
-        snippet = result["snippet"].strip()
+        url = result.get("url")
+        if not isinstance(url, str) or not _host_is_allowed(url, allowed_domains):
+            continue
+        parsed_url = urlsplit(url)
+        hostname = parsed_url.hostname.lower().rstrip(".")
+        source_domain = next(
+            domain
+            for domain in allowed_domains
+            if hostname == domain or hostname.endswith("." + domain)
+        )
+        snippet = result.get("content")
+        if not isinstance(snippet, str):
+            continue
+        snippet = " ".join(snippet.split())
         if not snippet:
             continue
         sources.append(
             {
-                "title": result["title"],
-                "url": result["url"],
+                "title": str(result.get("title") or "Website result"),
+                "url": url,
                 "snippet": snippet[:1000],
-                "source": domain,
+                "source": source_domain,
             }
         )
-        if len(sources) == 1:
-            break
     return sources
 
 
 def lookup_sources(query, allowed_domains):
     jobs = [("Wikipedia", _search_wikipedia, query)]
-    jobs.extend((domain, _search_website, query, domain) for domain in allowed_domains)
+    if allowed_domains:
+        jobs.append(("Tavily", _search_tavily, query, allowed_domains))
     sources = []
     errors = []
     with ThreadPoolExecutor(max_workers=min(len(jobs), MAX_ALLOWED_DOMAINS + 1)) as executor:

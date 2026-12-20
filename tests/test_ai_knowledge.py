@@ -1,13 +1,13 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from ai_knowledge import (
-    DuckDuckGoResultsParser,
     _host_is_allowed,
-    _search_website,
+    _search_tavily,
     add_external_knowledge,
     extract_lookup_query,
     load_allowed_domains,
@@ -46,23 +46,55 @@ class AIKnowledgeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_allowed_domains(path)
 
-    def test_duckduckgo_parser_extracts_result_and_allowlist_checks_host(self):
-        parser = DuckDuckGoResultsParser()
-        parser.feed(
-            '<a class="result__a" href="https://duckduckgo.com/l/?uddg='
-            'https%3A%2F%2Fdocs.example.com%2Fguide">A &amp; B</a>'
-            '<a class="result__snippet">A short <b>reference</b>.</a>'
-        )
-        parser.close()
+    def test_tavily_uses_domain_restriction_and_filters_results(self):
+        response_body = json.dumps(
+            {
+                "results": [
+                    {
+                        "title": "Allowed source",
+                        "url": "https://docs.example.com/guide",
+                        "content": "A short reference.",
+                    },
+                    {
+                        "title": "Outside allowlist",
+                        "url": "https://other.example/guide",
+                        "content": "This must not be used.",
+                    },
+                ]
+            }
+        ).encode("utf-8")
 
-        self.assertEqual(len(parser.results), 1)
-        self.assertEqual(parser.results[0]["title"], "A & B")
-        self.assertEqual(parser.results[0]["url"], "https://docs.example.com/guide")
-        self.assertEqual(parser.results[0]["snippet"], "A short reference.")
-        self.assertTrue(_host_is_allowed(parser.results[0]["url"], ["example.com"]))
+        class JSONResponse:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, limit):
+                return response_body
+
+        with patch("ai_knowledge.urlopen", return_value=JSONResponse()) as urlopen_mock:
+            sources = _search_tavily("Python guide", ["example.com"])
+
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(sources[0]["title"], "Allowed source")
+        self.assertEqual(sources[0]["snippet"], "A short reference.")
+        self.assertTrue(_host_is_allowed(sources[0]["url"], ["example.com"]))
+        request = urlopen_mock.call_args.args[0]
+        request_data = json.loads(request.data.decode("utf-8"))
+        request_headers = {key.lower(): value for key, value in request.header_items()}
+        self.assertEqual(request_data["include_domains"], ["example.com"])
+        self.assertEqual(request_data["include_domains_mode"], "restrict")
+        self.assertEqual(request_data["search_depth"], "fast")
+        self.assertEqual(request_headers["x-tavily-access-mode"], "keyless")
+
+    def test_host_allowlist_rejects_unselected_domains(self):
         self.assertFalse(_host_is_allowed("https://other.example/guide", ["example.com"]))
 
-    def test_duckduckgo_rejection_is_reported_as_lookup_failure(self):
+    def test_tavily_rejection_is_reported_as_lookup_failure(self):
         class AcceptedForProcessingResponse:
             status = 202
 
@@ -74,7 +106,31 @@ class AIKnowledgeTests(unittest.TestCase):
 
         with patch("ai_knowledge.urlopen", return_value=AcceptedForProcessingResponse()):
             with self.assertRaisesRegex(OSError, "HTTP 202"):
-                _search_website("current fact", "example.com")
+                _search_tavily("current fact", ["example.com"])
+
+    def test_tavily_uses_optional_local_api_key(self):
+        response_body = json.dumps({"results": []}).encode("utf-8")
+
+        class JSONResponse:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, limit):
+                return response_body
+
+        with patch.dict(os.environ, {"TAVILY_API_KEY": "test-key"}):
+            with patch("ai_knowledge.urlopen", return_value=JSONResponse()) as urlopen_mock:
+                _search_tavily("Python guide", ["example.com"])
+
+        request = urlopen_mock.call_args.args[0]
+        request_headers = {key.lower(): value for key, value in request.header_items()}
+        self.assertEqual(request_headers["authorization"], "Bearer test-key")
+        self.assertNotIn("x-tavily-access-mode", request_headers)
 
     def test_only_latest_user_message_is_used_for_search(self):
         query = extract_lookup_query(
