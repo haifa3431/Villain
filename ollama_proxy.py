@@ -2,6 +2,7 @@ import hmac
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -15,11 +16,54 @@ OLLAMA_PROXY_TOKEN = os.getenv("OLLAMA_PROXY_TOKEN", "")
 PROXY_HOST = "127.0.0.1"
 PROXY_PORT = 11435
 MAX_REQUEST_BYTES = 1024 * 1024
+MAX_PERSONALITY_BYTES = 16 * 1024
+PERSONALITY_FILE = Path(__file__).with_name("ai_personality.txt")
 ALLOWED_ENDPOINTS = {
     ("GET", "/api/tags"),
     ("POST", "/api/chat"),
     ("POST", "/api/generate"),
 }
+
+
+def add_local_personality(body):
+    try:
+        instructions = PERSONALITY_FILE.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return body
+
+    if not instructions:
+        return body
+    if len(instructions.encode("utf-8")) > MAX_PERSONALITY_BYTES:
+        raise ValueError(
+            f"{PERSONALITY_FILE.name} must be no larger than "
+            f"{MAX_PERSONALITY_BYTES // 1024} KiB."
+        )
+
+    try:
+        payload = json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("The Ollama chat request must contain valid JSON.") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list):
+        raise ValueError("The Ollama chat request must contain a messages list.")
+
+    system_message = next(
+        (
+            message
+            for message in payload["messages"]
+            if isinstance(message, dict)
+            and message.get("role") == "system"
+            and isinstance(message.get("content"), str)
+        ),
+        None,
+    )
+    if system_message is None:
+        payload["messages"].insert(0, {"role": "system", "content": instructions})
+    else:
+        system_message["content"] = (
+            f"{system_message['content'].rstrip()}\n\n"
+            f"Additional local personality instructions:\n{instructions}"
+        )
+    return json.dumps(payload).encode("utf-8")
 
 
 class OllamaProxyHandler(BaseHTTPRequestHandler):
@@ -58,6 +102,26 @@ class OllamaProxyHandler(BaseHTTPRequestHandler):
             if len(body) != body_size:
                 self._send_json(400, {"error": "Incomplete request body"})
                 return
+
+            if path == "/api/chat":
+                try:
+                    body = add_local_personality(body)
+                except OSError as exc:
+                    self.log_error("Could not read local personality file: %s", exc)
+                    self._send_json(500, {"error": "Could not read local personality file."})
+                    return
+                except UnicodeError:
+                    self._send_json(
+                        500,
+                        {"error": f"{PERSONALITY_FILE.name} must be valid UTF-8."},
+                    )
+                    return
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                if len(body) > MAX_REQUEST_BYTES:
+                    self._send_json(413, {"error": "Request body is too large"})
+                    return
 
         request = Request(
             f"{OLLAMA_UPSTREAM_URL}{path}",

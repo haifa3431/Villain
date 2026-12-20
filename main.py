@@ -14,6 +14,7 @@ from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
+from ai_message import is_ai_target_message
 from game_modes import duel as duel_mode
 from game_modes import mafia as mafia_mode
 from game_modes import rock_paper_scissors as rps_mode
@@ -1536,9 +1537,10 @@ async def mafia_slash(interaction: discord.Interaction, action: str = 'status', 
 
 @bot.event
 async def on_message(message):
-    if message.author.bot:
+    if bot.user is not None and message.author.id == bot.user.id:
         return
 
+    is_bot_message = message.author.bot
     content = message.content.strip()
     mention_forms = {
         bot.user.mention,
@@ -1548,7 +1550,7 @@ async def on_message(message):
 
     low = content.lower()
 
-    if message.channel.type == discord.ChannelType.private:
+    if not is_bot_message and message.channel.type == discord.ChannelType.private:
         if low in {'gifsk', 'villain'}:
             await message.channel.send("I am Villain, not a monster.")
             return
@@ -1567,7 +1569,7 @@ async def on_message(message):
             await message.channel.send("✅ Broadcasts re-enabled. You will receive future updates. To opt out again, DM me 'no more updates'.")
             return
 
-    if message.channel.type == discord.ChannelType.private:
+    if not is_bot_message and message.channel.type == discord.ChannelType.private:
         if low in ['no more updates', 'no more update', 'stop updates', 'unsubscribe']:
             await normalize_stats_player(message.author)
             stats[str(message.author.id)]['opt_out_dms'] = True
@@ -1590,48 +1592,64 @@ async def on_message(message):
             await message.channel.send(embed=build_help_embed())
             return
 
-    context = await bot.get_context(message)
-    if context.valid:
-        await bot.invoke(context)
-        return
+    if not is_bot_message:
+        context = await bot.get_context(message)
+        if context.valid:
+            await bot.invoke(context)
+            return
 
-    if message.guild is not None and message.guild.id in AI_ENABLED_GUILDS and bot.user is not None:
-        replied_to_bot = (
-            message.reference is not None
-            and isinstance(message.reference.resolved, discord.Message)
-            and message.reference.resolved.author.id == bot.user.id
-        )
-        mentioned_by_name = re.search(r"\bgifsk\b", content, re.IGNORECASE) is not None
-        if bot.user in message.mentions or replied_to_bot or mentioned_by_name:
-            now = time.monotonic()
-            last_response = AI_USER_COOLDOWNS.get(message.author.id, 0)
-            if now - last_response >= 5:
-                AI_USER_COOLDOWNS[message.author.id] = now
-                prompt = re.sub(r"<@!?\d+>", "", content).strip()
-                if replied_to_bot and message.reference.resolved.content:
-                    prompt = (
-                        f"Your previous reply was: {message.reference.resolved.content[:500]}\n"
-                        f"The user says: {prompt}"
+    if (
+        message.guild is not None
+        and message.guild.id in AI_ENABLED_GUILDS
+        and bot.user is not None
+        and is_ai_target_message(message, bot.user)
+    ):
+        now = time.monotonic()
+        last_response = AI_USER_COOLDOWNS.get(message.author.id, 0)
+        if now - last_response >= 5:
+            AI_USER_COOLDOWNS[message.author.id] = now
+            prompt = re.sub(r"<@!?\d+>", "", content).strip()
+            if (
+                message.reference is not None
+                and isinstance(message.reference.resolved, discord.Message)
+                and message.reference.resolved.author.id == bot.user.id
+                and message.reference.resolved.content
+            ):
+                prompt = (
+                    f"Your previous reply was: {message.reference.resolved.content[:500]}\n"
+                    f"The user says: {prompt}"
+                )
+            if not prompt:
+                prompt = "Say hello briefly."
+
+            try:
+                async with message.channel.typing():
+                    reply = await asyncio.to_thread(generate_ai_reply, prompt)
+                if is_bot_message:
+                    await message.channel.send(
+                        reply[:1900],
+                        allowed_mentions=discord.AllowedMentions.none(),
                     )
-                if not prompt:
-                    prompt = "Say hello briefly."
-
-                try:
-                    async with message.channel.typing():
-                        reply = await asyncio.to_thread(generate_ai_reply, prompt)
+                else:
                     await message.reply(
                         reply[:1900],
                         mention_author=False,
                         allowed_mentions=discord.AllowedMentions.none(),
                     )
-                except (RuntimeError, ValueError, TimeoutError) as exc:
-                    await send_bot_log(f"AI response failed: {exc}")
+            except (RuntimeError, ValueError, TimeoutError) as exc:
+                await send_bot_log(f"AI response failed: {exc}")
+                if is_bot_message:
+                    await message.channel.send(
+                        "Sorry, I couldn't reach the AI right now. Please try again later.",
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
+                else:
                     await message.reply(
                         "Sorry, I couldn't reach the AI right now. Please try again later.",
                         mention_author=False,
                         allowed_mentions=discord.AllowedMentions.none(),
                     )
-                return
+            return
 
 @bot.event
 async def on_guild_join(guild):

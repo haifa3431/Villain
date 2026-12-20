@@ -1,9 +1,12 @@
 import json
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from unittest.mock import patch
 
 import ollama_proxy
 
@@ -74,7 +77,13 @@ class OllamaProxyTests(unittest.TestCase):
         self.assertEqual(result["models"][0]["name"], "qwen3:8b")
 
     def test_forwards_authorized_chat_request(self):
-        payload = json.dumps({"model": "qwen3:8b", "stream": False}).encode("utf-8")
+        payload = json.dumps(
+            {
+                "model": "qwen3:8b",
+                "messages": [{"role": "user", "content": "Hello."}],
+                "stream": False,
+            }
+        ).encode("utf-8")
         request = Request(
             f"{self.proxy_url}/api/chat",
             data=payload,
@@ -87,6 +96,57 @@ class OllamaProxyTests(unittest.TestCase):
         with urlopen(request, timeout=5) as response:
             result = json.loads(response.read().decode("utf-8"))
         self.assertEqual(result["model"], "qwen3:8b")
+
+    def test_injects_local_personality_into_chat_system_message(self):
+        payload = json.dumps(
+            {
+                "model": "qwen3:8b",
+                "messages": [
+                    {"role": "system", "content": "You are Gifsk."},
+                    {"role": "user", "content": "Hello."},
+                ],
+            }
+        ).encode("utf-8")
+        with tempfile.TemporaryDirectory() as directory:
+            personality_file = Path(directory) / "ai_personality.txt"
+            personality_file.write_text("Be extra playful.", encoding="utf-8")
+            request = Request(
+                f"{self.proxy_url}/api/chat",
+                data=payload,
+                headers={
+                    "Authorization": f"Bearer {self.token}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            with patch.object(ollama_proxy, "PERSONALITY_FILE", personality_file):
+                with urlopen(request, timeout=5) as response:
+                    result = json.loads(response.read().decode("utf-8"))
+
+        self.assertIn("You are Gifsk.", result["messages"][0]["content"])
+        self.assertIn("Be extra playful.", result["messages"][0]["content"])
+        self.assertEqual(result["messages"][1]["content"], "Hello.")
+
+    def test_adds_system_message_when_request_has_none(self):
+        payload = json.dumps(
+            {"model": "qwen3:8b", "messages": [{"role": "user", "content": "Hello."}]}
+        ).encode("utf-8")
+        with tempfile.TemporaryDirectory() as directory:
+            personality_file = Path(directory) / "ai_personality.txt"
+            personality_file.write_text("Be playful.", encoding="utf-8")
+            with patch.object(ollama_proxy, "PERSONALITY_FILE", personality_file):
+                result = json.loads(ollama_proxy.add_local_personality(payload))
+
+        self.assertEqual(result["messages"][0], {"role": "system", "content": "Be playful."})
+        self.assertEqual(result["messages"][1]["role"], "user")
+
+    def test_missing_personality_file_preserves_chat_request(self):
+        payload = b'{"model":"qwen3:8b","messages":[]}'
+        with tempfile.TemporaryDirectory() as directory:
+            personality_file = Path(directory) / "missing-personality.txt"
+            with patch.object(ollama_proxy, "PERSONALITY_FILE", personality_file):
+                result = ollama_proxy.add_local_personality(payload)
+        self.assertEqual(result, payload)
 
     def test_rejects_unneeded_ollama_endpoint(self):
         request = Request(

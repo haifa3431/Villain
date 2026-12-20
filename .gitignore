@@ -1,4 +1,5 @@
 *.json
 .env
+ai_personality.txt
 __pycache__/
 *.py[cod]
