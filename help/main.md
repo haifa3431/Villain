@@ -5,13 +5,14 @@ Use `/` commands in supported servers. Admin controls remain `,e` in DM only.
 Want full command details? Use `/info command:<name>`.
 
 ## Core Battles
-`/duel opponent:@user` — challenge someone to a 1v1 duel.
-`/rps opponent:@user` — start Rock-Paper-Scissors (RPS).
+`/duel [opponent:@user]` — challenge someone to a 1v1 duel, or leave opponent blank to play Gifsk Bot.
+`/rps [opponent:@user]` — play Rock-Paper-Scissors (RPS) against a player or Gifsk Bot.
 `/cancel` — auto-resolve your current duel.
 
 ## Server Games
 `/rr action:create [lobby_id]` — create a Russian Roulette lobby. The command is `/rr`; the game is Russian Roulette.
 `/rr action:join lobby_id:<id>` — join a Russian Roulette lobby; actions also include leave, start, and status.
+`/rr action:solo` — play Russian Roulette against Gifsk Bot.
 `/mafia action:create [lobby_id]` — create a Mafia lobby.
 `/mafia action:join lobby_id:<id>` — join a Mafia lobby; actions also include leave, start, and status.
 `/lobby` — list open Russian Roulette and Mafia lobbies.

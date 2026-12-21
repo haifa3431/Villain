@@ -4,6 +4,8 @@ from typing import Any
 
 import discord
 
+from .bot_opponent import BotOpponent
+
 InteractionContext: Any
 active_games: Any
 active_fighters: Any
@@ -52,23 +54,29 @@ def create_rr_lobby_id(guild_id, preferred=None):
 
 
 async def update_stats_rr(winner, losers):
-    await normalize_stats_player(winner)
+    winner_is_bot = getattr(winner, "is_game_bot", False)
+    if not winner_is_bot:
+        await normalize_stats_player(winner)
     for loser in losers:
-        await normalize_stats_player(loser)
+        if not getattr(loser, "is_game_bot", False):
+            await normalize_stats_player(loser)
 
-    winner_id = str(winner.id)
-    stats[winner_id]["wins"] += 1
-    stats[winner_id]["streak"] += 1
-    stats[winner_id]["wins_rr"] += 1
-    stats[winner_id]["games_rr"] += 1
-    if stats[winner_id]["streak"] > stats[winner_id]["highest_streak"]:
-        stats[winner_id]["highest_streak"] = stats[winner_id]["streak"]
-    stats[winner_id]["xp"] += 50
-    if stats[winner_id]["xp"] >= (stats[winner_id]["level"] * 100):
-        stats[winner_id]["level"] += 1
-        stats[winner_id]["xp"] = 0
+    if not winner_is_bot:
+        winner_id = str(winner.id)
+        stats[winner_id]["wins"] += 1
+        stats[winner_id]["streak"] += 1
+        stats[winner_id]["wins_rr"] += 1
+        stats[winner_id]["games_rr"] += 1
+        if stats[winner_id]["streak"] > stats[winner_id]["highest_streak"]:
+            stats[winner_id]["highest_streak"] = stats[winner_id]["streak"]
+        stats[winner_id]["xp"] += 50
+        if stats[winner_id]["xp"] >= (stats[winner_id]["level"] * 100):
+            stats[winner_id]["level"] += 1
+            stats[winner_id]["xp"] = 0
 
     for loser in losers:
+        if getattr(loser, "is_game_bot", False):
+            continue
         loser_id = str(loser.id)
         stats[loser_id]["games_rr"] += 1
         stats[loser_id]["streak"] = 0
@@ -179,7 +187,16 @@ class RussianRouletteView(discord.ui.View):
         try:
             while self.running and len(self.players) > 1:
                 elapsed = asyncio.get_event_loop().time() - self.last_action_time
-                if elapsed >= 30:
+                if getattr(self.players[self.current], "is_game_bot", False):
+                    await asyncio.sleep(1)
+                    if self.running and len(self.players) > 1 and getattr(
+                        self.players[self.current], "is_game_bot", False
+                    ):
+                        actor = self.players[self.current]
+                        if random.random() < 0.2:
+                            self.chamber = random.randint(1, 6)
+                        await self.process_shot(actor, self._use_chamber())
+                elif elapsed >= 30:
                     actor = self.players[self.current]
                     await self.message.channel.send(f"⏰ {actor.mention} took too long; auto pulling trigger.")
                     await self.process_shot(actor, self._use_chamber())
@@ -220,8 +237,41 @@ async def rr(ctx, action: str = None, lobby_id: str = None):
             member_lobby_id = lid
             break
 
-    if action in ('create', 'join', 'start') and ctx.author.id in player_game and player_game[ctx.author.id] != GAME_RR:
+    if action in ('create', 'join', 'start', 'solo') and ctx.author.id in player_game and player_game[ctx.author.id] != GAME_RR:
         return await reply(f"🚫 You are already in another game ({player_game[ctx.author.id]}), cannot {action} Russian Roulette.")
+
+    if action == 'solo':
+        if not user_can_join_game(ctx.author.id):
+            return await reply("You are already in another game.")
+        players = [ctx.author, BotOpponent()]
+        if isinstance(ctx.channel, discord.Thread):
+            parent_channel = ctx.channel.parent
+            thread_channel = ctx.channel
+        else:
+            parent_channel = ctx.channel
+            thread_channel = None
+        parent_msg = await parent_channel.send(
+            "🔫 Solo Russian Roulette initialized. The game thread will contain the action menu and live updates."
+        )
+        if thread_channel is None:
+            try:
+                thread_channel = await parent_msg.create_thread(name="Russian Roulette vs Gifsk Bot")
+                await thread_channel.send("ℹ️ Game actions take place in this thread.")
+            except (discord.Forbidden, discord.HTTPException):
+                return await reply("Failed to create game thread. Please try again.")
+        else:
+            await thread_channel.send("ℹ️ Using this thread for the solo game.")
+
+        rr_view = RussianRouletteView(players, message=None)
+        game_msg = await thread_channel.send(
+            embed=rr_view.get_embed("Solo Russian Roulette started against Gifsk Bot."),
+            view=rr_view,
+        )
+        rr_view.message = game_msg
+        assign_users_to_game([ctx.author.id], GAME_RR)
+        active_fighters[ctx.author.id] = rr_view
+        active_games[game_msg.id] = {'view': rr_view}
+        return await reply(f"✅ Solo Russian Roulette started in {thread_channel.mention}.")
 
     if action == 'create':
         if member_lobby_id:
@@ -293,6 +343,7 @@ async def rr(ctx, action: str = None, lobby_id: str = None):
             if isinstance(rr_view, RussianRouletteView):
                 for player in rr_view.players:
                     if player.id == ctx.author.id:
+                        rr_view.eliminated.append(player)
                         rr_view.players.remove(player)
                         break
                 active_fighters.pop(ctx.author.id, None)
@@ -386,7 +437,7 @@ async def rr(ctx, action: str = None, lobby_id: str = None):
             return await reply("🔫 Active Russian Roulette lobbies:\n" + "\n".join(lines))
         return await reply("No Russian Roulette lobby active. Create one with `,rr create [lobby_id]` or choose `create` in `/rr`.")
 
-    return await reply("Russian Roulette actions: create, join, leave, start, or status. Use `,rr <action> [lobby_id]` or choose an action in `/rr`.")
+    return await reply("Russian Roulette actions: create, join, leave, start, status, or solo. Use `,rr <action> [lobby_id]` or choose an action in `/rr`.")
 
 
 rr_command = rr

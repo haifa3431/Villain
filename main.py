@@ -940,28 +940,31 @@ async def normalize_stats_player(player):
 
 
 async def update_stats(winner, loser, mode=GAME_DUEL):
-    await normalize_stats_player(winner)
-    await normalize_stats_player(loser)
+    winner_is_bot = getattr(winner, "is_game_bot", False)
+    loser_is_bot = getattr(loser, "is_game_bot", False)
+    if not winner_is_bot:
+        await normalize_stats_player(winner)
+    if not loser_is_bot:
+        await normalize_stats_player(loser)
 
-    w_id = str(winner.id)
-    l_id = str(loser.id)
+    if not winner_is_bot:
+        w_id = str(winner.id)
+        stats[w_id]["wins"] += 1
+        stats[w_id]["streak"] += 1
+        stats[w_id][f"wins_{mode}"] += 1
+        stats[w_id][f"games_{mode}"] += 1
+        if stats[w_id]["streak"] > stats[w_id]["highest_streak"]:
+            stats[w_id]["highest_streak"] = stats[w_id]["streak"]
 
-    stats[w_id]["wins"] += 1
-    stats[w_id]["streak"] += 1
-    stats[w_id][f"wins_{mode}"] += 1
-    stats[w_id][f"games_{mode}"] += 1
-    stats[l_id][f"games_{mode}"] += 1
-    stats[l_id]["streak"] = 0
+        stats[w_id]["xp"] += 50
+        if stats[w_id]["xp"] >= (stats[w_id]["level"] * 100):
+            stats[w_id]["level"] += 1
+            stats[w_id]["xp"] = 0
 
-    if stats[w_id]["streak"] > stats[w_id]["highest_streak"]:
-        stats[w_id]["highest_streak"] = stats[w_id]["streak"]
-
-    stats[w_id]["xp"] += 50
-    if stats[w_id]["xp"] >= (stats[w_id]["level"] * 100):
-        stats[w_id]["level"] += 1
-        stats[w_id]["xp"] = 0
-
-    stats[l_id]["streak"] = 0
+    if not loser_is_bot:
+        l_id = str(loser.id)
+        stats[l_id][f"games_{mode}"] += 1
+        stats[l_id]["streak"] = 0
     save_stats()
 
 
@@ -1103,6 +1106,10 @@ async def force_cancel(ctx, member: discord.Member):
             for p in players:
                 active_fighters.pop(p.id, None)
             remove_users_from_game([p.id for p in players])
+            active_games.pop(view.message.id, None)
+            view.running = False
+            if view.auto_task and not view.auto_task.done():
+                view.auto_task.cancel()
 
             if view.message:
                 await view.message.edit(content="⚠️ Russian Roulette match force-canceled by Admin.", embed=None, view=None)
@@ -1458,15 +1465,15 @@ async def help_slash(interaction: discord.Interaction, topic: str = None):
     await bot.get_command('help').callback(ctx, topic=topic)
 
 
-@bot.tree.command(name='duel', description='Challenge another player to a duel.')
-@app_commands.describe(opponent='Opponent to duel')
-async def duel_slash(interaction: discord.Interaction, opponent: discord.Member):
+@bot.tree.command(name='duel', description='Duel a player or play solo against Gifsk Bot.')
+@app_commands.describe(opponent='Player to challenge; leave blank to play Gifsk Bot')
+async def duel_slash(interaction: discord.Interaction, opponent: discord.Member = None):
     await run_text_command_as_slash(interaction, 'duel', opponent=opponent)
 
 
-@bot.tree.command(name='rps', description='Start a rock-paper-scissors match.')
-@app_commands.describe(opponent='Opponent for RPS')
-async def rps_slash(interaction: discord.Interaction, opponent: discord.Member):
+@bot.tree.command(name='rps', description='Play Rock-Paper-Scissors against a player or Gifsk Bot.')
+@app_commands.describe(opponent='Player to challenge; leave blank to play Gifsk Bot')
+async def rps_slash(interaction: discord.Interaction, opponent: discord.Member = None):
     await run_text_command_as_slash(interaction, 'rps', opponent=opponent)
 
 
@@ -1524,6 +1531,7 @@ async def lobby_slash(interaction: discord.Interaction):
     app_commands.Choice(name='join', value='join'),
     app_commands.Choice(name='leave', value='leave'),
     app_commands.Choice(name='start', value='start'),
+    app_commands.Choice(name='solo', value='solo'),
 ])
 async def rr_slash(interaction: discord.Interaction, action: str = 'status', lobby_id: str = None):
     await run_text_command_as_slash(interaction, 'rr', action=action, lobby_id=lobby_id)

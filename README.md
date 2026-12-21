@@ -6,14 +6,14 @@ Gifsk is a Discord minigames bot focused on duels, with Rock-Paper-Scissors (RPS
 
 Use the slash commands in a server:
 
-- `/duel opponent:<member>` and `/rps opponent:<member>`
-- `/rr` (the Russian Roulette command) with the `action` option (`create`, `join`, `leave`, `start`, or `status`) and optional `lobby_id`
+- `/duel [opponent:<member>]` and `/rps [opponent:<member>]` (omit the opponent to play Gifsk Bot)
+- `/rr` (the Russian Roulette command) with the `action` option (`create`, `join`, `leave`, `start`, `status`, or `solo`) and optional `lobby_id`
 - `/mafia` with the `action` option (`create`, `join`, `leave`, `start`, or `status`) and optional `lobby_id`
 - `/cancel`, `/lobby`, `/stats_check`, `/game_state`, `/leaderboard`, and `/streaks`
 - `/help [topic]` and `/info command:<name>`
 - `/force_cancel member:<member>` (admins only)
 
-The bot also supports prefix commands using `,` (for example, `,help` and `,rr create`). Russian Roulette uses `rr` as its command name. Admin controls use `,e` in DMs only. The legacy UNO code is not exposed as a command.
+The bot also supports prefix commands using `,` (for example, `,help`, `,duel`, `,rps`, and `,rr solo`). Russian Roulette uses `rr` as its command name. Admin controls use `,e` in DMs only. The legacy UNO code is not exposed as a command.
 
 ## Setup notes
 

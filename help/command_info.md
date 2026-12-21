@@ -1,8 +1,8 @@
 | Command | Details |
 | --- | --- |
-| duel | Challenge someone to a 1v1 duel. Choose an opponent with `/duel`. |
-| rps | Start a Rock-Paper-Scissors match. Choose an opponent with `/rps`. |
-| rr | Manage Russian Roulette lobbies with `/rr` and its action and optional lobby_id options. The command is `/rr`; the game is Russian Roulette. |
+| duel | Challenge someone to a 1v1 duel or leave opponent blank to play Gifsk Bot. |
+| rps | Play Rock-Paper-Scissors against a player or leave opponent blank to play Gifsk Bot. |
+| rr | Manage Russian Roulette lobbies or play solo with `/rr action:solo`. The command is `/rr`; the game is Russian Roulette. |
 | mafia | Manage Mafia lobbies with `/mafia` and its action and optional lobby_id options. |
 | cancel | Cancel your active duel and auto-resolve it with built-in rules. |
 | force_cancel | Admin-only command to terminate a user game immediately. |
